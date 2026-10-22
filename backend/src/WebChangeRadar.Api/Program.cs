@@ -123,6 +123,19 @@ builder.Services.AddSingleton<CheckSchedule>();
 
 var app = builder.Build();
 
+if (app.Environment.IsDevelopment() && args.Contains("--dev-check", StringComparer.Ordinal))
+{
+    await using var scope = app.Services.CreateAsyncScope();
+    var database = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+    var ready = await DevelopmentReadiness.CheckDatabaseAsync(database, CancellationToken.None);
+    Console.WriteLine(ready
+        ? "PostgreSQL disponível e migrations aplicadas. Nenhum dado foi alterado."
+        : "PostgreSQL indisponível ou migrations pendentes. Verifique ConnectionStrings__DefaultConnection, o serviço PostgreSQL e execute dotnet ef database update manualmente se necessário.");
+    Environment.ExitCode = ready ? 0 : 1;
+    await app.DisposeAsync();
+    return;
+}
+
 app.UseExceptionHandler(handler => handler.Run(async context =>
 {
     var status = context.Features.Get<Microsoft.AspNetCore.Diagnostics.IExceptionHandlerFeature>()?.Error
@@ -142,6 +155,7 @@ app.UseStatusCodePages(async statusContext =>
 if (app.Environment.IsDevelopment())
 {
     app.MapOpenApi();
+    app.MapGet("/health/ready", DevelopmentReadiness.RespondAsync);
 }
 
 app.UseRouting();

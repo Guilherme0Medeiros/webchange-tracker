@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using WebChangeRadar.Api.Data;
 using WebChangeRadar.Api.Features.Auth;
 using WebChangeRadar.Api.Features.Notifications;
+using WebChangeRadar.Api.Configuration;
 
 namespace WebChangeRadar.Api.Features.Checks;
 
@@ -15,6 +16,15 @@ public static class CheckProcessingEndpoints
         app.MapPost("/api/monitors/{id:guid}/checks", QueueAsync)
             .RequireAuthorization().AddEndpointFilter<RequireCsrfTokenFilter>();
         app.MapPost("/internal/jobs/process-due", ProcessAsync);
+        if (app.ServiceProvider.GetRequiredService<IHostEnvironment>().IsDevelopment())
+        {
+            // Authenticate the scheduler without processing monitors or sending email.
+            app.MapGet("/internal/jobs/health", (HttpContext http, IConfiguration configuration,
+                ApplicationDbContext database, CancellationToken ct) =>
+                IsAuthorized(http, configuration)
+                    ? DevelopmentReadiness.RespondAsync(database, configuration, ct)
+                    : Task.FromResult<IResult>(Results.Unauthorized()));
+        }
     }
 
     private static async Task<IResult> QueueAsync(HttpContext http, ApplicationDbContext db, Guid id,
@@ -44,14 +54,17 @@ public static class CheckProcessingEndpoints
     private static async Task<IResult> ProcessAsync(HttpContext http, IConfiguration configuration,
         CheckProcessor processor, EmailOutboxProcessor emailProcessor, CancellationToken ct)
     {
-        var configured = configuration["InternalJobs:Token"];
-        var supplied = http.Request.Headers.Authorization.ToString();
-        if (string.IsNullOrWhiteSpace(configured) || !supplied.StartsWith("Bearer ", StringComparison.Ordinal) ||
-            !CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(configured),
-                Encoding.UTF8.GetBytes(supplied[7..])))
-            return Results.Unauthorized();
+        if (!IsAuthorized(http, configuration)) return Results.Unauthorized();
         var processed = await processor.ProcessAsync(ct);
         var emailsProcessed = await emailProcessor.ProcessAsync(ct);
         return Results.Ok(new { processed, emailsProcessed });
+    }
+
+    private static bool IsAuthorized(HttpContext http, IConfiguration configuration)
+    {
+        var configured = configuration["InternalJobs:Token"];
+        var supplied = http.Request.Headers.Authorization.ToString();
+        return !string.IsNullOrWhiteSpace(configured) && supplied.StartsWith("Bearer ", StringComparison.Ordinal) &&
+            CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(configured), Encoding.UTF8.GetBytes(supplied[7..]));
     }
 }

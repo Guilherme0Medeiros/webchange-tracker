@@ -3,10 +3,10 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev --experimental-https",
+    "dev": "node scripts/dev.mjs",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint src next.config.ts tailwind.config.ts eslint.config.mjs postcss.config.mjs",
+    "lint": "eslint src scripts/dev.mjs next.config.ts tailwind.config.ts eslint.config.mjs postcss.config.mjs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },

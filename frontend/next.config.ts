@@ -6,7 +6,12 @@ if (new URL(apiOrigin).protocol !== "https:") {
 }
 const nextConfig: NextConfig = {
   async rewrites() {
-    return [{ source: "/api/:path*", destination: `${apiOrigin}/api/:path*` }];
+    return [
+      ...(process.env.NODE_ENV === "development"
+        ? [{ source: "/api/dev/ready", destination: `${apiOrigin}/health/ready` }]
+        : []),
+      { source: "/api/:path*", destination: `${apiOrigin}/api/:path*` },
+    ];
   },
 };
 
