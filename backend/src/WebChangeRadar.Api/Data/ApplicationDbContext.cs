@@ -16,6 +16,8 @@ public sealed class ApplicationDbContext(DbContextOptions<ApplicationDbContext> 
     protected override void OnModelCreating(ModelBuilder builder)
     {
         base.OnModelCreating(builder);
+        builder.Entity<ApplicationUser>().Ignore(x => x.IsDemo);
+        builder.Entity<ApplicationUser>().HasIndex(x => x.DemoExpiresAt);
 
         builder.Entity<Monitor>(entity =>
         {

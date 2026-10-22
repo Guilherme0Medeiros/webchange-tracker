@@ -166,6 +166,9 @@ namespace WebChangeRadar.Api.Data.Migrations
                         .IsConcurrencyToken()
                         .HasColumnType("text");
 
+                    b.Property<DateTime?>("DemoExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("Email")
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
@@ -207,6 +210,8 @@ namespace WebChangeRadar.Api.Data.Migrations
                         .HasColumnType("character varying(256)");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("DemoExpiresAt");
 
                     b.HasIndex("NormalizedEmail")
                         .HasDatabaseName("EmailIndex");
@@ -373,6 +378,9 @@ namespace WebChangeRadar.Api.Data.Migrations
 
                     b.Property<Guid?>("CurrentSnapshotId")
                         .HasColumnType("uuid");
+
+                    b.Property<int?>("DemoRevision")
+                        .HasColumnType("integer");
 
                     b.Property<bool>("EmailAlertsEnabled")
                         .HasColumnType("boolean");
