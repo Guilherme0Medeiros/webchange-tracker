@@ -2,6 +2,58 @@
 @tailwind components;
 @tailwind utilities;
 
-:root { --background: 210 40% 98%; --foreground: 222 47% 11%; --muted: 215 16% 47%; --border: 214 32% 91%; --primary: 222 47% 11%; }
-* { border-color: hsl(var(--border)); }
-body { background: hsl(var(--background)); color: hsl(var(--foreground)); }
+:root {
+  color-scheme: dark;
+  --background: 240 5% 9%;
+  --foreground: 45 12% 92%;
+  --surface: 240 4% 12%;
+  --elevated: 240 4% 15%;
+  --muted: 240 4% 65%;
+  --border: 240 4% 22%;
+  --primary: 45 12% 92%;
+  --signal: 5 100% 70%;
+  --success: 154 38% 71%;
+  --danger: 5 82% 76%;
+  --control: 240 4% 44%;
+}
+
+@layer base {
+  * { border-color: hsl(var(--border)); }
+  body {
+    background: hsl(var(--background));
+    color: hsl(var(--foreground));
+    font-family: "Segoe UI Variable Text", "Segoe UI", sans-serif;
+    font-size: 14px;
+    letter-spacing: -.012em;
+  }
+  h1, h2, h3 { text-wrap: balance; }
+  button, input, select, textarea { font: inherit; }
+  button, a, input, select, textarea, summary { -webkit-tap-highlight-color: transparent; }
+  :focus-visible { outline: 2px solid hsl(var(--signal)); outline-offset: 4px; }
+  ::selection { color: hsl(var(--foreground)); background: #693b3b; }
+  input[type="checkbox"] { accent-color: hsl(var(--signal)); width: 16px; height: 16px; flex-shrink: 0; }
+  input[type="date"] { min-width: 0; }
+  pre, code { font-family: "Cascadia Code", "SFMono-Regular", Consolas, monospace; }
+  svg { stroke-width: 1.6; }
+}
+
+@layer components {
+  .eyebrow { @apply font-mono text-[10px] font-medium uppercase tracking-[.18em] text-muted; }
+  .page-title { font-family: "Bahnschrift", "Segoe UI", sans-serif; @apply text-[30px] font-medium leading-tight tracking-[-.045em] sm:text-[36px]; }
+  .field-control { @apply w-full rounded-md border border-control bg-background px-3 py-2.5 text-sm text-foreground outline-none transition-colors placeholder:text-muted focus:border-foreground focus-visible:ring-1 focus-visible:ring-foreground disabled:cursor-not-allowed disabled:opacity-50; }
+  .field-label { @apply mb-2 block text-[13px] font-medium text-foreground; }
+  .field-hint { @apply mt-2 text-xs leading-relaxed text-muted; }
+  .text-link { @apply inline-flex items-center gap-1.5 text-sm text-foreground underline decoration-control underline-offset-4 transition-colors hover:decoration-foreground; }
+  .back-link { @apply mb-6 inline-flex items-center gap-2 text-xs text-muted transition-colors hover:text-foreground; }
+  .instrument-grid {
+    background-image: radial-gradient(hsl(var(--muted) / .2) .7px, transparent .7px);
+    background-size: 8px 8px;
+  }
+  .diff-row { @apply grid min-w-0 grid-cols-[2.5rem_1.5rem_minmax(0,1fr)] border-b border-white/[.025] py-2 pr-4 text-[12px] leading-6 sm:text-[13px]; }
+  .diff-row:last-child { border-bottom: 0; }
+  .diff-index { @apply select-none pr-2 text-right font-mono text-[10px] text-muted; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+}

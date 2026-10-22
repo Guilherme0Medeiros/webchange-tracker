@@ -5,7 +5,7 @@ export function MonitorSchedule({ monitor }: { monitor: Monitor }) {
   const overdue = monitor.status === "active" && monitor.nextCheckAt !== null &&
     new Date(monitor.nextCheckAt).getTime() <= Date.now();
 
-  return <div className="text-xs text-slate-500">
+  return <div className="text-xs text-muted">
     <p>{overdue ? "Aguardando verificação" : `Horário previsto: ${dateTime(monitor.nextCheckAt)}`}</p>
     {overdue && <p>Horário previsto: {dateTime(monitor.nextCheckAt)}</p>}
     <p>Última verificação realizada: {dateTime(monitor.lastCheckedAt)}</p>

@@ -3,7 +3,7 @@
 import { useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Radar } from "lucide-react";
+import { Brand } from "@/components/brand";
 import { userError, mutate, type User } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -32,22 +32,22 @@ export default function LoginPage() {
     }
   }
 
-  return <main className="flex min-h-screen items-center justify-center px-4 py-12">
+  return <main className="instrument-grid flex min-h-screen items-center justify-center px-4 py-12">
     <div className="w-full max-w-md">
-      <div className="mb-8 flex items-center justify-center gap-2 text-xl font-bold"><Radar className="h-6 w-6" /> WebChange Radar</div>
+      <div className="mb-8 flex justify-center"><Brand /></div>
       <Card className="p-7 sm:p-9">
-        <h1 className="text-2xl font-semibold">Entrar</h1>
-        <p className="mt-2 text-sm text-slate-500">Acompanhe suas páginas em um só lugar.</p>
+        <p className="eyebrow mb-3">Seu ponto de observação</p><h1 className="page-title">Entrar</h1>
+        <p className="mt-2 text-sm text-muted">Acompanhe suas páginas em um só lugar.</p>
         <form className="mt-7 space-y-5" onSubmit={submit} noValidate>
           <label className="block text-sm font-medium">E-mail
             <Input className="mt-2" type="email" autoComplete="email" required value={email} onChange={event => setEmail(event.target.value)} />
           </label>
           <PasswordField id="login-password" label="Senha" value={password}
             onChange={event => setPassword(event.target.value)} autoComplete="current-password" />
-          {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+          {error && <p role="alert" className="text-sm text-danger">{error}</p>}
           <Button className="w-full" disabled={busy}>{busy ? "Entrando..." : "Entrar"}</Button>
         </form>
-        <p className="mt-6 text-center text-sm text-slate-500">Ainda não tem conta? <Link className="font-medium text-slate-900 underline" href="/register">Cadastre-se</Link></p>
+        <p className="mt-6 text-center text-sm text-muted">Ainda não tem conta? <Link className="font-medium text-foreground underline" href="/register">Cadastre-se</Link></p>
       </Card>
     </div>
   </main>;
