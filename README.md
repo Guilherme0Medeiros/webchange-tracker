@@ -12,52 +12,125 @@ Aplicação para acompanhar alterações no texto de páginas públicas, com his
 - `frontend`: interface Next.js, TypeScript, Tailwind CSS e componentes shadcn/ui.
 - `docs/PROGRESS.md`: progresso da implementação.
 
-## Executar
+## Executando localmente
 
-Instale o SDK do .NET 10 e PostgreSQL local. Copie `.env.example` para `.env` e configure as conexões de `webchange_dev` e `webchange_test` para o usuário `webchange_app`. A API carrega esse arquivo automaticamente apenas em `Development`; variáveis de ambiente definidas no processo têm prioridade. Em produção, use variáveis de ambiente normais. Execute na raiz do repositório:
+O inicializador integrado requer **Windows 11, Windows PowerShell 5.1, SDK .NET 10, Node.js 22.19+ ou 24.6+ com npm e PostgreSQL local**. Não precisa de Docker nem de administrador no uso diário. Os scripts resolvem os caminhos pelo próprio arquivo, inclusive quando chamados de outro diretório.
 
-Use três terminais, com PostgreSQL já disponível. No primeiro, inicie a API com o comando `dotnet run` abaixo. No segundo, inicie o frontend com os comandos da seção **Frontend local**. No terceiro, na raiz do repositório, inicie somente o agendador:
+### Primeira configuração
+
+Copie `.env.example` para `.env`, sem versionar seus valores. Configure `ConnectionStrings__DefaultConnection` e `InternalJobs__Token`. Para os testes de banco, configure também `WEBCHANGE_TEST_CONNECTION` com um **banco diferente** do desenvolvimento. O PostgreSQL e os bancos devem existir; o setup não inicia outro servidor nem cria ou recria bancos. A API carrega `.env` apenas em `Development`, preservando a prioridade da configuração existente e das variáveis de ambiente. O scheduler lê o mesmo token do ambiente ou do arquivo.
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File ./dev.ps1
+.\setup-dev.ps1
 ```
 
-O agendador espera a API em `https://localhost:7010`, chama `POST /internal/jobs/process-due` imediatamente e a cada minuto, e não inicia nem encerra a API ou o frontend. Ele lê `InternalJobs__Token` do ambiente ou de `.env`, envia o valor apenas no cabeçalho de autorização e não imprime o segredo. As chamadas são sequenciais: se uma durar mais de um minuto, a próxima espera e os disparos intermediários são pulados. `Ctrl+C` encerra apenas o agendador. Para testar uma chamada contra uma API já iniciada, use `./dev.ps1 -Once`.
-
-Para testar frequências mais rápidas, acrescente `DevelopmentCheckIntervalMinutes=2` ao `.env` e reinicie a API. O valor aceito é de 1 a 59 minutos, somente em `Development`. O horário efetivo de `nextCheckAt` é calculado a partir do agendamento normal salvo, inclusive para monitores anteriores à configuração; a preferência de 1 h, 6 h ou 24 h permanece no banco. Ao remover a variável e reiniciar, o horário e a seleção dos vencidos voltam ao intervalo normal. O agendador central continua com cadência de um minuto. O horário exibido é previsto; trabalho pendente, duração da busca e indisponibilidade da API podem atrasar a execução.
+O setup verifica ferramentas, instala dependências com `npm ci` se estiverem ausentes e prepara HTTPS. Use `-InstallDependencies` para reinstalar explicitamente a partir do lockfile. Não sobrescreve `.env` e não aplica migrations. Na primeira configuração do banco, aplique-as conscientemente:
 
 ```powershell
 dotnet tool restore
 dotnet ef database update --project backend/src/WebChangeRadar.Api --startup-project backend/src/WebChangeRadar.Api
-dotnet build --verbosity quiet
-dotnet test --verbosity quiet
-dotnet run --project backend/src/WebChangeRadar.Api --launch-profile https
 ```
 
-A API escuta em `https://localhost:7010` no perfil HTTPS. Para confiar no certificado local, execute `dotnet dev-certs https --trust`. `GET /health` retorna `200 OK` com o texto `Healthy`. Em desenvolvimento, o documento OpenAPI fica em `/openapi/v1.json`.
+O setup reutiliza o certificado de desenvolvimento do .NET e solicita sua confiança no Windows quando necessário. Exporta o par PEM para `%LOCALAPPDATA%\WebChangeRadar\https`, em uma pasta com ACL restrita ao usuário, **fora do repositório**. O Next usa esse certificado explicitamente, sem download de mkcert, sem geração a cada execução e sem fallback para HTTP. Reexecute o setup após expiração/remoção do certificado. Não use `dotnet dev-certs https --clean` como preparação habitual.
 
-### Frontend local
-
-Com a API e o PostgreSQL em execução, em outro terminal:
+Se a política padrão do PowerShell bloquear scripts, abra uma sessão apenas para este uso (sem alterar a política permanente do Windows):
 
 ```powershell
-cd frontend
-npm install
-$env:NODE_EXTRA_CA_CERTS = (Resolve-Path .\certificates\api-dev.pem).Path
-npm.cmd run dev
+powershell.exe -NoProfile -ExecutionPolicy Bypass
 ```
 
-Acesse a URL HTTPS impressa pelo Next.js, normalmente `https://localhost:3000` (ou `3001` se a porta estiver ocupada), e aceite o certificado de desenvolvimento na primeira visita. Confirme que o Next iniciou em **HTTPS**; se ele cair para HTTP por falha ao gerar o certificado, resolva essa falha antes de testar o login. O Next encaminha `/api/*` para `https://localhost:7010` por padrão. Se usar outra origem, configure `API_ORIGIN` com uma URL **HTTPS** antes de iniciar o frontend; valores HTTP são rejeitados. A variável `NODE_EXTRA_CA_CERTS` precisa ser definida **no terminal do frontend antes de iniciar o Next**, para que o Node confie no certificado público da API e o proxy não retorne HTTP 500. Não desative a verificação TLS. Em produção, defina `API_ORIGIN` como a origem HTTPS da API e sirva o Next.js por HTTPS. O navegador acessa apenas a origem do Next; assim os cookies `Secure`, `HttpOnly` e `SameSite=Strict` e o token CSRF funcionam sem CORS nem acesso aos cookies pelo JavaScript. O servidor Next precisa estar acessível durante o uso da interface, pois faz o proxy da API.
+Dentro dessa sessão, os comandos `setup-dev.ps1` e `start-dev.ps1` funcionam normalmente. Uma política definida pela organização precisa ser tratada com seu administrador.
 
-O arquivo `frontend/certificates/api-dev.pem` contém apenas o certificado público da API e é ignorado pelo Git; não inclua a chave privada.
+### Iniciar o ambiente
 
-O frontend oferece cadastro, login, dashboard, gestão de monitoramentos, verificações manuais, histórico, comparação e notificações. Dados do painel e das notificações são atualizados a cada 30 segundos enquanto a aba está visível, ao retornar a ela e pelo botão **Atualizar**. Essa atualização consulta a API; não coleta páginas externas. Verificações manuais são enfileiradas; o resultado depende da chamada periódica ao endpoint interno documentado abaixo. Para verificar o frontend, execute em `frontend`: `npm.cmd run typecheck`, `npm.cmd run lint`, `npm.cmd test` e `npm.cmd run build` no PowerShell, ou `npm run ...` em outros shells.
+```powershell
+.\start-dev.ps1
+```
 
-Como alternativa ao PostgreSQL instalado no Windows, `docker compose up -d` inicia o PostgreSQL em contêiner e cria os dois bancos na primeira inicialização do volume. Escolha uma porta livre em `POSTGRES_PORT` se já houver um servidor local em 5432. Um volume antigo não executa novamente o script de criação do banco de testes.
+O script verifica dependências, configuração, portas, certificados e acesso real ao PostgreSQL com as migrations existentes. Compila a API e executa um preflight somente de leitura; **não aplica migrations nem reinstala dependências**. Em seguida, aguarda a API, verifica a página HTTPS e o proxy do frontend e inicia o `dev.ps1` existente. Só anuncia **AMBIENTE PRONTO** após autenticar o scheduler. O agendamento continua imediato e a cada minuto, sequencialmente, pulando disparos intermediários se uma execução demorar. Esse comando ativa o processamento normal dos monitores de desenvolvimento.
 
-`ApplicationDbContext` é o contexto do EF Core: ele mapeia usuários do Identity e monitoramentos para o PostgreSQL. As migrations versionadas criam as tabelas e as restrições. Não armazene credenciais em arquivos versionados.
+| Serviço | Endereço padrão |
+| --- | --- |
+| Frontend | https://localhost:3000 |
+| API HTTPS | https://localhost:7010 |
+| API HTTP do perfil existente | http://localhost:5010 |
+| Liveness da API | https://localhost:7010/health |
+| Readiness de desenvolvimento | https://localhost:7010/health/ready |
 
-Os testes PostgreSQL usam `WEBCHANGE_TEST_CONNECTION`, carregada do ambiente ou do `.env`. O usuário precisa poder criar esquemas em `webchange_test`; cada fixture cria e remove seu próprio esquema. A conexão de teste deve apontar para um banco diferente da conexão de desenvolvimento. Sem essa configuração, os testes que exigem PostgreSQL são ignorados. O CI fornece um contêiner temporário.
+As URLs da API vêm de `Properties/launchSettings.json`, perfil `https`; as portas são verificadas antes de iniciar. Uma porta ocupada gera erro, com PID quando disponível; o script não mata outros programas nem aceita qualquer serviço já existente. O Next recebe uma porta explícita e nunca deve escolher 3001 automaticamente. Para uma alteração intencional, use `-FrontendPort 3001`; ajuste também `Email__PublicBaseUrl` se utilizar links de e-mail. `-TimeoutSeconds 180` amplia o limite por etapa (padrão: 120 s).
+
+O navegador chama `/api/*` na origem do Next, que encaminha para a API HTTPS. `API_ORIGIN` é definido no subprocesso do frontend a partir do perfil. O launcher do frontend aplica `NODE_OPTIONS=--use-system-ca` somente ao Next e seus workers, preservando as opções adicionais do terminal. Não é necessário digitar `$env:`. `TRUST_STORES=system` é uma opção do mkcert e não participa deste fluxo; Java/NSS não são modificados. Não são usados `NODE_TLS_REJECT_UNAUTHORIZED=0` nem callbacks que ignorem certificados.
+
+### Encerrar
+
+```text
+Ctrl+C
+```
+
+A saída contínua identifica `[API]`, `[WEB]` e `[JOBS]`, preserva os erros e oculta os segredos conhecidos. Os logs ficam no terminal, sem arquivos persistentes. Falha na inicialização ou saída inesperada de qualquer componente encerra a sessão inteira. Um Windows Job Object possui apenas as árvores iniciadas pela sessão; seu fechamento termina os descendentes mesmo se um processo intermediário já tiver saído. Não há encerramento global de `node.exe` ou `dotnet.exe`. Travas por repositório impedem dois inicializadores ou schedulers simultâneos.
+
+O encerramento pelo Job Object é uma terminação controlada do grupo, sem promessa de drenagem das requisições em andamento. Transações incompletas são revertidas pelo PostgreSQL; leases da fila preservam o mecanismo de recuperação existente. Detalhes, decisões e limitações estão em [DEVELOPMENT.md](DEVELOPMENT.md).
+
+### Iniciar cada serviço separadamente
+
+Após o mesmo setup, continuam disponíveis:
+
+```powershell
+# Terminal 1, na raiz
+dotnet run --project backend/src/WebChangeRadar.Api --launch-profile https
+
+# Terminal 2
+cd frontend
+npm.cmd run dev
+
+# Terminal 3, na raiz
+.\dev.ps1
+# Ou uma única chamada de processamento: .\dev.ps1 -Once
+```
+
+O `npm run dev` usa o mesmo launcher HTTPS, valida a confiança da API antes de iniciar e preserva `API_ORIGIN` quando fornecido. O scheduler separado mantém seus avisos recuperáveis; na sessão integrada, `-FailOnError` transforma falhas de comunicação/processamento em encerramento visível. `Ctrl+C` em cada terminal separado encerra somente o respectivo serviço. Encerre-os antes de usar o inicializador integrado.
+
+### Configuração e solução de problemas
+
+| Situação | Ação |
+| --- | --- |
+| PostgreSQL indisponível | Inicie seu serviço PostgreSQL existente e confira a conexão em `.env`. O preflight valida conexão/autenticação e migrations, sem alterar dados. |
+| Migrations pendentes | Revise e aplique `dotnet ef database update` manualmente. |
+| Porta 3000, 7010 ou 5010 ocupada | Encerre a instância correspondente ou ajuste explicitamente a configuração. |
+| Certificado ausente, expirado ou não confiável | Execute `.\setup-dev.ps1`; aceite a confiança local e reinicie o navegador se necessário. |
+| Node não reconhece `--use-system-ca` | Instale Node 22.19+ ou 24.6+. Não desative TLS. |
+| Dependências do frontend ausentes | Execute `.\setup-dev.ps1 -InstallDependencies` ou `npm.cmd ci` em `frontend`. |
+| Scheduler não autentica | Confira `InternalJobs__Token`; variáveis do processo e configurações locais podem ter prioridade sobre `.env`. Nenhum valor é exibido. |
+| Outra sessão/scheduler ativo | Encerre a outra execução. Arquivos de trava vazios podem permanecer em `%TEMP%`; sua existência não significa que a trava esteja ocupada. |
+| Timeout ou processo encerra | Leia as linhas do serviço antes do erro. Resolva a causa; não há reinício infinito. |
+
+Além das duas variáveis obrigatórias, `DevelopmentCheckIntervalMinutes=2` permite intervalos de 1 a 59 minutos apenas em `Development`, mantendo o agendamento normal salvo. Remova a variável e reinicie para voltar aos intervalos normais. `ManualCheckCooldownMinutes=0` permite solicitações manuais consecutivas somente em desenvolvimento. As opções `Email__*` são opcionais e estão descritas adiante; não é necessário SMTP para iniciar. `POSTGRES_*` serve ao Docker Compose opcional e não substitui a connection string da API.
+
+### Testes dos scripts e integração real
+
+Os testes usam o Pester 3.4 fornecido pelo Windows PowerShell ou Pester 4.x; não exigem PowerShell 7, rede externa nem banco:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/dev/Run-Tests.ps1
+```
+
+Exercitam configuração, ordem, timeouts, TLS, falhas, cancelamento, isolamento de ambiente e processos auxiliares reais com descendentes. Não encerram processos do usuário. Não foram adicionados ao workflow Linux; os jobs existentes de backend e frontend permanecem compatíveis.
+
+Para um teste real opcional no Windows, com o setup concluído e `WEBCHANGE_TEST_CONNECTION` apontando para outro banco:
+
+```powershell
+dotnet run --project tests/dev/IntegrationProbe
+# Para conferir Ctrl+C no terminal:
+dotnet run --project tests/dev/IntegrationProbe -- --ctrl-c
+```
+
+Esse teste cria um esquema vazio descartável no banco de testes, aplica migrations somente nesse esquema, inicia os três serviços, verifica página HTTPS, proxy, CSRF e scheduler autenticado sem trabalhos/e-mails, encerra o inicializador e confere as portas. Remove o esquema em `finally`. O modo padrão testa também a limpeza pelo Windows quando o inicializador é terminado abruptamente. Não execute contra um banco de produção; se o próprio processo de teste for morto à força, um esquema `dev_e2e_*` pode precisar de remoção manual.
+
+Os testes de backend usam `WEBCHANGE_TEST_CONNECTION`: cada fixture cria e remove um esquema isolado, com migrations. A conexão precisa apontar para um banco diferente do desenvolvimento e permitir criação de esquemas. Sem conexão válida os testes de integração falham. Os comandos de backend, frontend, lint, typecheck e build estão na seção **Validação e publicação**.
+
+### Linux/macOS
+
+`start-dev.ps1`, `setup-dev.ps1`, o novo `npm run dev` e os testes de processos são específicos para Windows. Para execução manual nesses sistemas, prepare certificados confiáveis conforme sua plataforma, inicie a API com `dotnet run`, invoque o Next diretamente com `npx next dev --hostname localhost --port 3000 --experimental-https --experimental-https-key <chave-fora-do-repo> --experimental-https-cert <certificado-fora-do-repo>` e configure a confiança TLS do Node na API. O comando `npm run dev` agora seleciona o fluxo Windows; em outros sistemas use o comando Next explícito. O endpoint interno continua aceitando um scheduler externo. Docker Compose permanece uma alternativa opcional apenas para PostgreSQL. O fluxo integrado não promete suporte multiplataforma.
 
 ## Autenticação
 
