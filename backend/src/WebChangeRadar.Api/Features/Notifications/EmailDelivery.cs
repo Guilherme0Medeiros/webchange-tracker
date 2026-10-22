@@ -156,12 +156,12 @@ public sealed class EmailOutboxProcessor(ApplicationDbContext db, IChangeEmailSe
         db.ChangeTracker.Clear();
         var item = await db.EmailOutbox.AsNoTracking().Where(x => x.Id == id)
             .Select(x => new { x.Recipient, x.ChangeEventId, x.User.EmailConfirmed,
-                CurrentEmail = x.User.Email, x.ChangeEvent.Monitor.EmailAlertsEnabled,
+                CurrentEmail = x.User.Email, x.User.DemoExpiresAt, x.ChangeEvent.Monitor.EmailAlertsEnabled,
                 x.ChangeEvent.Monitor.Name, x.ChangeEvent.Monitor.Url, x.ChangeEvent.DetectedAt })
             .SingleOrDefaultAsync(cancellationToken);
         if (item is null) return;
         string? errorCode = null;
-        if (!item.EmailConfirmed || !item.EmailAlertsEnabled || item.CurrentEmail != item.Recipient)
+        if (item.DemoExpiresAt is not null || !item.EmailConfirmed || !item.EmailAlertsEnabled || item.CurrentEmail != item.Recipient)
             errorCode = "recipient_ineligible";
         else
         {

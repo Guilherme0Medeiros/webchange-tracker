@@ -52,7 +52,8 @@ public static class NotificationEndpoints
         var userId = http.User.FindFirstValue(ClaimTypes.NameIdentifier)!;
         var confirmed = await db.Users.Where(x => x.Id == userId).Select(x => x.EmailConfirmed)
             .SingleAsync(ct);
-        return Results.Ok(new { available = sender.IsConfigured, confirmed,
+        var isDemo = await db.Users.AnyAsync(x => x.Id == userId && x.DemoExpiresAt != null, ct);
+        return Results.Ok(new { available = !isDemo && sender.IsConfigured, confirmed,
             pending = await db.EmailOutbox.CountAsync(x => x.UserId == userId && x.Status == "pending", ct),
             failed = await db.EmailOutbox.CountAsync(x => x.UserId == userId && x.Status == "failed", ct) });
     }
@@ -64,6 +65,8 @@ public static class NotificationEndpoints
         if (!sender.IsConfigured) return Results.Problem(statusCode: 503, title: "O envio de e-mails está indisponível no momento.");
         var user = await users.FindByIdAsync(http.User.FindFirstValue(ClaimTypes.NameIdentifier)!);
         if (user is null) return Results.Unauthorized();
+        if (user.IsDemo) return Results.Problem(statusCode: 403,
+            title: "E-mails ficam desativados na demonstração. Crie uma conta para usar este recurso.");
         if (user.EmailConfirmed) return Results.NoContent();
         var token = await users.GenerateEmailConfirmationTokenAsync(user);
         var baseUri = new Uri(configuration["Email:PublicBaseUrl"]!);

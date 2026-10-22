@@ -12,6 +12,7 @@ using WebChangeRadar.Api.Services.Fetching;
 using WebChangeRadar.Api.Services.Extraction;
 using WebChangeRadar.Api.Features.Checks;
 using WebChangeRadar.Api.Features.Notifications;
+using WebChangeRadar.Api.Features.Demo;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -57,6 +58,16 @@ builder.Services.AddAuthentication(IdentityConstants.ApplicationScheme)
         options.Cookie.Path = "/";
         options.SlidingExpiration = true;
         options.ExpireTimeSpan = TimeSpan.FromHours(8);
+        options.Events.OnValidatePrincipal = async context =>
+        {
+            if (context.Principal?.HasClaim("demo", "true") != true) return;
+            var userId = context.Principal.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+            var now = context.HttpContext.RequestServices.GetRequiredService<TimeProvider>().GetUtcNow().UtcDateTime;
+            var db = context.HttpContext.RequestServices.GetRequiredService<ApplicationDbContext>();
+            if (!await db.Users.AnyAsync(x => x.Id == userId && x.DemoExpiresAt > now,
+                    context.HttpContext.RequestAborted))
+                context.RejectPrincipal();
+        };
         options.Events.OnRedirectToLogin = context =>
         {
             return Results.Problem(statusCode: StatusCodes.Status401Unauthorized,
@@ -99,6 +110,12 @@ builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddOpenApi();
 builder.Services.AddRateLimiter(options =>
 {
+    options.AddPolicy("demo-start", context => RateLimitPartition.GetFixedWindowLimiter(
+        context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = 5, Window = TimeSpan.FromHours(1), QueueLimit = 0, AutoReplenishment = true
+        }));
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
     options.OnRejected = (context, _) =>
         new ValueTask(Results.Problem(statusCode: StatusCodes.Status429TooManyRequests,
@@ -120,6 +137,8 @@ builder.Services.AddScoped<CheckProcessor>();
 builder.Services.AddScoped<EmailOutboxProcessor>();
 builder.Services.AddSingleton<IChangeEmailSender, SmtpChangeEmailSender>();
 builder.Services.AddSingleton<CheckSchedule>();
+builder.Services.AddScoped<DemoSessions>();
+builder.Services.AddHostedService<DemoCleanupWorker>();
 
 var app = builder.Build();
 
@@ -165,6 +184,7 @@ app.UseAuthorization();
 
 app.MapHealthChecks("/health");
 app.MapAuthEndpoints();
+app.MapDemoEndpoints();
 app.MapMonitorEndpoints();
 app.MapCheckProcessingEndpoints();
 app.MapCheckEndpoints();

@@ -108,7 +108,7 @@ public static class AuthEndpoints
         var user = await users.GetUserAsync(context.User);
         return user is null
             ? Results.Unauthorized()
-            : Results.Ok(new UserResponse(user.Id, user.Email!));
+            : Results.Ok(new UserResponse(user.Id, user.Email!, user.IsDemo, user.DemoExpiresAt));
     }
 
     private static string RegistrationErrorMessage(string code, int minimumLength) => code switch
@@ -126,5 +126,5 @@ public static class AuthEndpoints
 
     public sealed record RegisterRequest(string? Email, string? Password);
     public sealed record LoginRequest(string? Email, string? Password);
-    public sealed record UserResponse(string Id, string Email);
+    public sealed record UserResponse(string Id, string Email, bool IsDemo = false, DateTime? DemoExpiresAt = null);
 }

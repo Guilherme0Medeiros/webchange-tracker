@@ -28,7 +28,7 @@ public static class CheckProcessingEndpoints
     }
 
     private static async Task<IResult> QueueAsync(HttpContext http, ApplicationDbContext db, Guid id,
-        TimeProvider clock, IConfiguration configuration, IHostEnvironment environment, CancellationToken ct)
+        TimeProvider clock, IConfiguration configuration, IHostEnvironment environment, CheckProcessor processor, CancellationToken ct)
     {
         var userId = http.User.FindFirstValue(ClaimTypes.NameIdentifier)!;
         await using var tx = await db.Database.BeginTransactionAsync(ct);
@@ -48,6 +48,7 @@ public static class CheckProcessingEndpoints
         db.CheckRuns.Add(run);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
+        if (monitor.DemoRevision is not null) await processor.ProcessMonitorAsync(id, ct);
         return Results.Accepted($"/api/monitors/{id}/checks", new { run.Id, run.Status });
     }
 

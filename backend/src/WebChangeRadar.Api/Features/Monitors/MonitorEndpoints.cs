@@ -42,7 +42,7 @@ public static class MonitorEndpoints
             .Select(m => new MonitorResponse(m.Id, m.Name, m.Url, m.IntervalMinutes,
                 m.Status, m.NextCheckAt, m.CreatedAt, m.UpdatedAt,
                 db.CheckRuns.Where(c => c.MonitorId == m.Id).Max(c => c.FinishedAt),
-                m.ContentSelector, m.KeywordsJson, null, m.EmailAlertsEnabled))
+                m.ContentSelector, m.KeywordsJson, null, m.EmailAlertsEnabled, m.DemoRevision != null))
             .ToListAsync(cancellationToken);
         return Results.Ok(new MonitorPageResponse(items.Select(m => m with
         { NextCheckAt = schedule.NextCheckAt(m.NextCheckAt, m.IntervalMinutes),
@@ -58,6 +58,8 @@ public static class MonitorEndpoints
         if (errors.Count > 0) return Results.ValidationProblem(errors, title: "Uma ou mais informações são inválidas.");
 
         var userId = UserId(http);
+        if (request.EmailAlertsEnabled == true && await db.Users.AnyAsync(x => x.Id == userId && x.DemoExpiresAt != null, cancellationToken))
+            return DemoEmailUnavailable();
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         // Serialize creations for this user so simultaneous requests cannot exceed the limit.
         await db.Users.FromSqlInterpolated($"SELECT * FROM \"AspNetUsers\" WHERE \"Id\" = {userId} FOR UPDATE")
@@ -90,7 +92,7 @@ public static class MonitorEndpoints
             .Select(m => new MonitorResponse(m.Id, m.Name, m.Url, m.IntervalMinutes,
                 m.Status, m.NextCheckAt, m.CreatedAt, m.UpdatedAt,
                 db.CheckRuns.Where(c => c.MonitorId == m.Id).Max(c => c.FinishedAt),
-                m.ContentSelector, m.KeywordsJson, null, m.EmailAlertsEnabled))
+                m.ContentSelector, m.KeywordsJson, null, m.EmailAlertsEnabled, m.DemoRevision != null))
             .SingleOrDefaultAsync(cancellationToken);
         return monitor is null ? NotFound() : Results.Ok(monitor with
         { NextCheckAt = schedule.NextCheckAt(monitor.NextCheckAt, monitor.IntervalMinutes),
@@ -106,6 +108,11 @@ public static class MonitorEndpoints
         if (errors.Count > 0) return Results.ValidationProblem(errors, title: "Uma ou mais informações são inválidas.");
         var monitor = await OwnedMonitorAsync(db, UserId(http), id, cancellationToken);
         if (monitor is null) return NotFound();
+
+        if (monitor.DemoRevision is not null)
+            return Results.Problem(statusCode: 409, title: "Este exemplo usa uma página controlada. Crie um monitor para testar sua própria URL.");
+        if (request.EmailAlertsEnabled == true && await db.Users.AnyAsync(x => x.Id == UserId(http) && x.DemoExpiresAt != null, cancellationToken))
+            return DemoEmailUnavailable();
 
         var now = clock.GetUtcNow().UtcDateTime;
         var urlChanged = monitor.Url != request.Url!.Trim();
@@ -176,9 +183,11 @@ public static class MonitorEndpoints
 
     private static string UserId(HttpContext http) => http.User.FindFirstValue(ClaimTypes.NameIdentifier)!;
     private static IResult NotFound() => Results.Problem(statusCode: 404, title: "Monitoramento não encontrado.");
+    private static IResult DemoEmailUnavailable() => Results.Problem(statusCode: 403,
+        title: "A demonstração usa apenas notificações internas. Crie uma conta para ativar e-mails.");
     private static MonitorResponse ToResponse(Monitor m, CheckSchedule schedule) => new(m.Id, m.Name, m.Url,
         m.IntervalMinutes, m.Status, schedule.NextCheckAt(m.NextCheckAt, m.IntervalMinutes), m.CreatedAt, m.UpdatedAt,
-        null, m.ContentSelector, m.KeywordsJson, MonitorRules.ReadKeywords(m.KeywordsJson), m.EmailAlertsEnabled);
+        null, m.ContentSelector, m.KeywordsJson, MonitorRules.ReadKeywords(m.KeywordsJson), m.EmailAlertsEnabled, m.DemoRevision != null);
 
     public sealed record MonitorRequest(string? Name, string? Url, int IntervalMinutes,
         string? ContentSelector = null, string[]? Keywords = null, bool? EmailAlertsEnabled = null);
@@ -187,7 +196,7 @@ public static class MonitorEndpoints
         string Status, DateTime? NextCheckAt, DateTime CreatedAt, DateTime UpdatedAt,
         DateTime? LastCheckedAt = null, string? ContentSelector = null,
         [property: System.Text.Json.Serialization.JsonIgnore] string? KeywordsJson = null,
-        string[]? Keywords = null, bool EmailAlertsEnabled = false);
+        string[]? Keywords = null, bool EmailAlertsEnabled = false, bool IsDemoExample = false);
     public sealed record MonitorPageResponse(IReadOnlyList<MonitorResponse> Items, int Page,
         int PageSize, int TotalCount);
 }

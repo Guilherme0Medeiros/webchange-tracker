@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using WebChangeRadar.Api.Data;
 using WebChangeRadar.Api.Features.Monitors;
+using WebChangeRadar.Api.Features.Demo;
 using WebChangeRadar.Api.Services.Comparison;
 using WebChangeRadar.Api.Services.Extraction;
 using WebChangeRadar.Api.Services.Fetching;
@@ -24,7 +25,8 @@ public sealed class CheckProcessor(ApplicationDbContext db, IPageFetcher fetcher
             var due = await db.Monitors.FromSqlInterpolated(
                 $"""
                 SELECT * FROM "Monitors"
-                WHERE "Status" = 'active' AND
+                WHERE "Status" = 'active' AND "UserId" IN
+                    (SELECT "Id" FROM "AspNetUsers" WHERE "DemoExpiresAt" IS NULL OR "DemoExpiresAt" > {now}) AND
                     ("NextCheckAt" <= {now} OR
                      ({developmentInterval} > 0 AND "NextCheckAt" - make_interval(mins => "IntervalMinutes") +
                       make_interval(mins => {developmentInterval}) <= {now}))
@@ -54,13 +56,23 @@ public sealed class CheckProcessor(ApplicationDbContext db, IPageFetcher fetcher
         return processed;
     }
 
-    private async Task<(Guid Id, Guid Token, string Url, string? Selector, DateTime? ResetAt)?> ClaimAsync(CancellationToken cancellationToken)
+    public async Task ProcessMonitorAsync(Guid monitorId, CancellationToken ct)
+    {
+        var claim = await ClaimAsync(ct, monitorId);
+        if (claim is not null) await ExecuteAsync(claim.Value, ct);
+    }
+
+    private async Task<(Guid Id, Guid Token, string Url, string? Selector, DateTime? ResetAt, int? DemoRevision)?> ClaimAsync(
+        CancellationToken cancellationToken, Guid? monitorId = null)
     {
         db.ChangeTracker.Clear();
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         var now = clock.GetUtcNow().UtcDateTime;
-        var run = await db.CheckRuns.FromSqlRaw(
-            "SELECT * FROM \"CheckRuns\" WHERE \"Status\" = 'pending' OR (\"Status\" = 'running' AND \"LeaseExpiresAt\" < {0}) ORDER BY \"RequestedAt\" LIMIT 1 FOR UPDATE SKIP LOCKED", now)
+        var run = await db.CheckRuns.FromSqlInterpolated($"""
+            SELECT * FROM "CheckRuns" WHERE ({monitorId}::uuid IS NULL OR "MonitorId" = {monitorId}) AND
+                ("Status" = 'pending' OR ("Status" = 'running' AND "LeaseExpiresAt" < {now}))
+            ORDER BY "RequestedAt" LIMIT 1 FOR UPDATE SKIP LOCKED
+            """)
             .FirstOrDefaultAsync(cancellationToken);
         if (run is null) return null;
         var monitor = await db.Monitors.SingleAsync(x => x.Id == run.MonitorId, cancellationToken);
@@ -72,14 +84,17 @@ public sealed class CheckProcessor(ApplicationDbContext db, IPageFetcher fetcher
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         db.ChangeTracker.Clear(); // The lease may change in another worker during the fetch.
-        return (run.Id, token, monitor.Url, monitor.ContentSelector, monitor.BaselineResetAt);
+        var demoRevision = await db.Users.AnyAsync(x => x.Id == monitor.UserId && x.DemoExpiresAt > now,
+            cancellationToken) ? monitor.DemoRevision : null;
+        return (run.Id, token, monitor.Url, monitor.ContentSelector, monitor.BaselineResetAt, demoRevision);
     }
 
-    private async Task ExecuteAsync((Guid Id, Guid Token, string Url, string? Selector, DateTime? ResetAt) claim,
+    private async Task ExecuteAsync((Guid Id, Guid Token, string Url, string? Selector, DateTime? ResetAt, int? DemoRevision) claim,
         CancellationToken cancellationToken)
     {
         PageFetchResult result;
-        try { result = await fetcher.FetchAsync(claim.Url, cancellationToken); }
+        try { result = claim.DemoRevision is int revision ? DemoScenario.Fetch(revision)
+            : await fetcher.FetchAsync(claim.Url, cancellationToken); }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             result = new PageFetchResult(null, null, "fetch_error", null);
@@ -140,7 +155,7 @@ public sealed class CheckProcessor(ApplicationDbContext db, IPageFetcher fetcher
                         {
                             var user = await db.Users.AsNoTracking().SingleAsync(x => x.Id == monitor.UserId,
                                 cancellationToken);
-                            if (user.EmailConfirmed && !string.IsNullOrWhiteSpace(user.Email))
+                            if (!user.IsDemo && user.EmailConfirmed && !string.IsNullOrWhiteSpace(user.Email))
                                 db.EmailOutbox.Add(new EmailOutbox { Id = Guid.NewGuid(), UserId = user.Id,
                                     ChangeEventId = change.Id, Recipient = user.Email,
                                     NextAttemptAt = now });
