@@ -1,6 +1,8 @@
-import { Card } from "@/components/ui/card";
+import Link from "next/link";
+import { ArrowLeft } from "lucide-react";
+import { PageHeader } from "@/components/page-header";
 import { MonitorForm } from "@/components/monitor-form";
 
 export default function NewMonitorPage() {
-  return <><div className="mb-6"><h1 className="text-2xl font-semibold">Novo monitoramento</h1><p className="mt-1 text-sm text-slate-500">Cadastre uma página HTML pública para acompanhar mudanças no texto.</p></div><Card className="p-6"><MonitorForm /></Card></>;
+  return <><Link href="/dashboard" className="back-link"><ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />Voltar ao painel</Link><PageHeader eyebrow="Novo ponto de observação" title="Novo monitoramento" description="Escolha uma página. Defina o foco. Deixe as mudanças chegarem até você." /><MonitorForm /></>;
 }

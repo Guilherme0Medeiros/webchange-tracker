@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
-import { Card } from "@/components/ui/card";
+import { PageHeader } from "@/components/page-header";
 import { MonitorForm } from "@/components/monitor-form";
 import { ErrorState, Loading } from "@/components/feedback";
 import { userError, get, type Monitor } from "@/lib/api";
@@ -12,5 +12,5 @@ export default function EditMonitorPage() {
   const [monitor, setMonitor] = useState<Monitor | null>(null);
   const [error, setError] = useState("");
   useEffect(() => { get<Monitor>(`/monitors/${id}`).then(setMonitor).catch(cause => setError(userError(cause, "Não foi possível carregar o monitoramento."))); }, [id]);
-  return <><h1 className="mb-6 text-2xl font-semibold">Editar monitoramento</h1>{error ? <ErrorState message={error} /> : !monitor ? <Loading /> : <Card className="p-6"><MonitorForm monitor={monitor} /></Card>}</>;
+  return <><PageHeader eyebrow="Ajustes de observação" title="Editar monitoramento" description="Refine a página, a frequência e os sinais que você quer acompanhar." />{error ? <ErrorState message={error} /> : !monitor ? <Loading /> : <MonitorForm monitor={monitor} />}</>;
 }
