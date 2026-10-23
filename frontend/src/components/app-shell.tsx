@@ -27,7 +27,7 @@ export function AppShell({ email, busy, onLogout, children }: { email: string; b
         <nav aria-label="Principal" className="grid grid-cols-3 gap-1 md:flex md:flex-col">
           {navigation.map(item => {
             const active = pathname === item.href || (item.href === "/dashboard" && (pathname.startsWith("/changes/") || (pathname.startsWith("/monitors/") && pathname !== "/monitors/new")));
-            return <Link key={item.href} href={item.href} aria-label={item.label} aria-current={active ? "page" : undefined}
+            return <Link key={item.href} href={item.href} data-tour={item.href === "/notifications" ? "notifications" : undefined} aria-label={item.label} aria-current={active ? "page" : undefined}
               className={cn("group relative flex min-h-10 flex-col items-center justify-center gap-1.5 rounded-md px-2 py-2 text-[11px] leading-4 text-muted transition-colors hover:bg-elevated hover:text-foreground md:flex-row md:justify-start md:gap-2 md:px-3 md:text-xs", active && "bg-elevated text-foreground")}>
               {active && <span aria-hidden="true" className="absolute inset-y-3 left-0 w-0.5 bg-signal" />}<item.icon className={cn("h-4 w-4 shrink-0", active && "text-signal")} aria-hidden="true" /><span className="hidden md:inline">{item.label}</span><span className="md:hidden">{item.href === "/monitors/new" ? "Novo monitor" : item.label}</span>
             </Link>;

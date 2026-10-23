@@ -15,6 +15,13 @@ beforeEach(() => mockedMutate.mockReset());
 afterEach(cleanup);
 
 describe("password forms", () => {
+  it("starts the demonstration without requiring email or password", async () => {
+    mockedMutate.mockResolvedValue({ id: "guest", email: "", isDemo: true });
+    render(<LoginPage />);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Explorar demonstração" })); });
+    expect(mockedMutate).toHaveBeenCalledWith("/auth/demo", "POST");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
   it("shows the password rules and toggles visibility without revealing the confirmation", () => {
     render(<RegisterPage />);
     expect(screen.getByText("Pelo menos 8 caracteres")).toBeTruthy();

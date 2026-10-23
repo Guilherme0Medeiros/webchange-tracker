@@ -10,8 +10,10 @@ import { Card } from "@/components/ui/card";
 import { RadarMark } from "@/components/brand";
 import { userError, mutate, type EmailStatus, type Monitor, type MonitorInput } from "@/lib/api";
 import { invalidatePaths, useRadarQuery } from "@/lib/radar-query";
+import { useDemoSession } from "@/components/demo-session";
 
 export function MonitorForm({ monitor }: { monitor?: Monitor }) {
+  const { isDemo } = useDemoSession();
   const router = useRouter();
   const { mutate: revalidate } = useSWRConfig();
   const [name, setName] = useState(monitor?.name ?? "");
@@ -59,8 +61,9 @@ export function MonitorForm({ monitor }: { monitor?: Monitor }) {
       <fieldset className="min-w-0 border-t border-border px-5 py-6 sm:px-6">
         <legend className="sr-only">Preferências de notificação</legend>
         <FormSection number="03" title="Receba o sinal" description="As mudanças ficam disponíveis nas notificações do Radar." />
-        <label className="mt-5 flex cursor-pointer items-center justify-between gap-4 rounded-md border border-border bg-background/50 p-4"><span className="flex items-center gap-3 text-xs"><Bell className="h-4 w-4 text-muted" aria-hidden="true" />Alertas por e-mail</span><input type="checkbox" checked={emailAlertsEnabled} onChange={event => setEmailAlertsEnabled(event.target.checked)} /></label>
-        {emailStatus.data && !emailStatus.data.available && <p className="field-hint">O canal de e-mail está indisponível. Os alertas internos continuam disponíveis.</p>}
+        <label className="mt-5 flex items-center justify-between gap-4 rounded-md border border-border bg-background/50 p-4"><span className="flex items-center gap-3 text-xs"><Bell className="h-4 w-4 text-muted" aria-hidden="true" />Alertas por e-mail</span><input type="checkbox" disabled={isDemo} checked={emailAlertsEnabled} onChange={event => setEmailAlertsEnabled(event.target.checked)} /></label>
+        {isDemo && <p className="field-hint">Na demonstração, os alertas ficam nas notificações internas. Crie uma conta para configurar e-mails.</p>}
+        {!isDemo && emailStatus.data && !emailStatus.data.available && <p className="field-hint">O canal de e-mail está indisponível. Os alertas internos continuam disponíveis.</p>}
         {emailStatus.data?.available && !emailStatus.data.confirmed && <div className="mt-3 space-y-3"><p className="field-hint">Confirme o e-mail da conta antes de receber alertas.</p><Button type="button" size="sm" variant="outline" onClick={async () => { try { await mutate<void>("/notifications/request-email-confirmation", "POST"); setConfirmationSent(true); } catch (cause) { setError(userError(cause, "Falha ao solicitar confirmação.")); } }}>{confirmationSent ? "Mensagem solicitada" : "Enviar confirmação"}</Button></div>}
       </fieldset>
       <div className="space-y-4 border-t border-border bg-background/30 px-5 py-5 sm:px-6">

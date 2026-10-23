@@ -1,6 +1,6 @@
-export type User = { id: string; email: string };
+export type User = { id: string; email: string; isDemo?: boolean; demoExpiresAt?: string | null };
 export type Page<T> = { items: T[]; page: number; pageSize: number; totalCount: number };
-export type Monitor = { id: string; name: string; url: string; intervalMinutes: number; contentSelector: string | null; keywords: string[]; emailAlertsEnabled: boolean; status: "active" | "paused"; nextCheckAt: string | null; lastCheckedAt: string | null; createdAt: string; updatedAt: string };
+export type Monitor = { id: string; name: string; url: string; intervalMinutes: number; contentSelector: string | null; keywords: string[]; emailAlertsEnabled: boolean; isDemoExample?: boolean; status: "active" | "paused"; nextCheckAt: string | null; lastCheckedAt: string | null; createdAt: string; updatedAt: string };
 export type MonitorInput = Pick<Monitor, "name" | "url" | "intervalMinutes" | "contentSelector" | "keywords" | "emailAlertsEnabled">;
 export type EmailStatus = { available: boolean; confirmed: boolean; pending: number; failed: number };
 export type Dashboard = { activeMonitors: number; checks: number; changes: number; failures: number };

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { SWRConfig } from "swr";
 import { AppShell } from "@/components/app-shell";
+import { DemoSession } from "@/components/demo-session";
 import { ErrorState, Loading } from "@/components/feedback";
 import { userError, get, mutate, type User } from "@/lib/api";
 
@@ -28,7 +29,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   }
   if (error && !user) return <main className="mx-auto max-w-lg p-6"><ErrorState message={error} retry={() => window.location.reload()} /></main>;
   if (!user) return <main className="mx-auto max-w-lg p-6"><Loading /></main>;
-  return <SWRConfig value={{ provider: () => new Map() }}><AppShell email={user.email} busy={busy} onLogout={logout}>
-    {error && <div className="mb-5"><ErrorState message={error} /></div>}{children}
+  return <SWRConfig value={{ provider: () => new Map() }}><AppShell email={user.isDemo ? "Visitante · demonstração" : user.email} busy={busy} onLogout={logout}>
+    <DemoSession user={user}>{error && <div className="mb-5"><ErrorState message={error} /></div>}{children}</DemoSession>
   </AppShell></SWRConfig>;
 }
