@@ -2,175 +2,307 @@
 
 [![CI](https://github.com/Guilherme0Medeiros/webchange-tracker/actions/workflows/ci.yml/badge.svg)](https://github.com/Guilherme0Medeiros/webchange-tracker/actions/workflows/ci.yml)
 
-Aplicação para acompanhar alterações no texto de páginas públicas, com histórico, comparação e alertas internos ou por e-mail. Usa ASP.NET Core em .NET 10, PostgreSQL, Entity Framework Core e Next.js. O escopo atual está em [docs/V1.md](docs/V1.md); [docs/MVP.md](docs/MVP.md) registra as decisões do MVP.
+Aplicação web para acompanhar alterações no texto de páginas públicas. O usuário cadastra uma URL, define a frequência de verificação e consulta o histórico de mudanças, com comparação entre versões e notificações internas ou por e-mail.
 
-## Estrutura
+Um caso de uso é acompanhar a página de um concurso e identificar uma prorrogação no prazo de inscrição. O sistema também pode acompanhar comunicados, editais e páginas de novidades que disponibilizem seu conteúdo em HTML.
 
-- `backend/src/WebChangeRadar.Api`: API e módulos por funcionalidade.
-- `backend/tests/WebChangeRadar.UnitTests`: testes unitários das regras de negócio.
-- `backend/tests/WebChangeRadar.IntegrationTests`: testes HTTP com `WebApplicationFactory`.
-- `frontend`: interface Next.js, TypeScript, Tailwind CSS e componentes shadcn/ui.
-- `docs/PROGRESS.md`: progresso da implementação.
+## Sumário
 
-## Executando localmente
+- [Funcionalidades](#funcionalidades)
+- [Funcionamento](#funcionamento)
+- [Arquitetura](#arquitetura)
+- [Estrutura do repositório](#estrutura-do-repositório)
+- [Execução local](#execução-local)
+- [Configuração](#configuração)
+- [Modo de demonstração](#modo-de-demonstração)
+- [API HTTP](#api-http)
+- [Segurança e consistência](#segurança-e-consistência)
+- [Alertas por e-mail](#alertas-por-e-mail)
+- [Testes e integração contínua](#testes-e-integração-contínua)
+- [Limitações e próximos passos](#limitações-e-próximos-passos)
+- [Documentação complementar](#documentação-complementar)
 
-O inicializador integrado requer **Windows 11, Windows PowerShell 5.1, SDK .NET 10, Node.js 22.19+ ou 24.6+ com npm e PostgreSQL local**. Não precisa de Docker nem de administrador no uso diário. Os scripts resolvem os caminhos pelo próprio arquivo, inclusive quando chamados de outro diretório.
+## Funcionalidades
 
-### Primeira configuração
+| Área | Comportamento |
+| --- | --- |
+| Autenticação | Cadastro, login e logout com ASP.NET Core Identity e sessão por cookie. |
+| Monitoramentos | Criação, edição, exclusão, pausa e reativação; até três monitores por usuário. |
+| Frequência | Verificações a cada uma, seis ou 24 horas. |
+| Seleção de conteúdo | Monitoramento da página inteira ou de uma área definida por seletor CSS. |
+| Palavras-chave | Filtro de alertas por até dez expressões. |
+| Histórico | Consulta paginada de verificações, falhas e alterações, com filtros de período. |
+| Comparação | Trechos removidos e adicionados, com acesso às versões completas do texto. |
+| Notificações | Alertas internos com marcação de leitura; envio por e-mail quando configurado. |
+| Painel | Contadores de monitores ativos, verificações, alterações e falhas. |
+| Demonstração | Acesso sem cadastro, exemplos isolados e guia de uso. |
 
-Copie `.env.example` para `.env`, sem versionar seus valores. Configure `ConnectionStrings__DefaultConnection` e `InternalJobs__Token`. Para os testes de banco, configure também `WEBCHANGE_TEST_CONNECTION` com um **banco diferente** do desenvolvimento. O PostgreSQL e os bancos devem existir; o setup não inicia outro servidor nem cria ou recria bancos. A API carrega `.env` apenas em `Development`, preservando a prioridade da configuração existente e das variáveis de ambiente. O scheduler lê o mesmo token do ambiente ou do arquivo.
+## Funcionamento
+
+1. O usuário cadastra a URL pública e escolhe a frequência de acompanhamento.
+2. O agendador solicita o processamento dos monitores com verificação vencida.
+3. A API valida o destino, baixa o HTML e extrai o texto da página ou do seletor informado.
+4. A primeira leitura bem-sucedida salva o texto de referência, chamado de **baseline**.
+5. Nas leituras seguintes, o sistema compara o hash SHA-256 do texto normalizado com o da versão atual.
+6. Se houver diferença, salva uma nova versão e registra a alteração. Caso o filtro de palavras-chave corresponda, cria uma notificação e, se habilitado, um pedido de envio de e-mail.
+
+Texto normalizado idêntico não gera outra versão. Falhas de coleta ficam no histórico de verificações e não geram alertas de mudança. A interface atualiza os dados a cada 30 segundos com a aba visível e também oferece atualização manual.
+
+### Regras de acompanhamento
+
+- Alterar a URL ou o seletor CSS reinicia a referência para as próximas leituras e preserva o histórico anterior.
+- Alterar somente a frequência reagenda a próxima verificação. Pausar remove o próximo horário; reativar agenda uma verificação imediata.
+- Um seletor sem correspondência registra `selector_no_match`, sem substituir a referência por um texto vazio.
+- Sem palavras-chave, qualquer mudança de texto gera alerta. Com palavras-chave, o **novo texto completo monitorado** deve conter pelo menos uma expressão, sem diferenciar maiúsculas de minúsculas. O termo pode estar em um trecho que não mudou.
+- Mudanças que não correspondem às palavras-chave continuam aparecendo no histórico e na comparação.
+- A verificação manual de uma página comum entra na fila e depende do processamento do agendador. O intervalo mínimo entre solicitações é de cinco minutos em produção.
+
+## Arquitetura
+
+A solução separa a interface web, a API e o agendamento. As filas de verificações e e-mails são persistidas no PostgreSQL; não há broker de mensagens separado.
+
+```mermaid
+flowchart LR
+    Browser["Navegador"] -->|"HTTPS /api/*"| Web["Next.js · interface e proxy"]
+    Web -->|"HTTPS"| Api["ASP.NET Core · API"]
+    Scheduler["Agendador HTTP"] -->|"POST /internal/jobs/process-due"| Api
+    Api --> Db[("PostgreSQL")]
+    Api -->|"Coleta de HTML"| Pages["Páginas públicas"]
+    Api -->|"Alertas e confirmação"| Email["SMTP ou arquivos locais"]
+```
+
+| Camada | Tecnologias e responsabilidade |
+| --- | --- |
+| Interface | Next.js 15, React 19, TypeScript, Tailwind CSS e componentes baseados em shadcn/ui. SWR gerencia consultas e revalidação. |
+| API | ASP.NET Core em .NET 10, Minimal APIs e módulos organizados por funcionalidade. |
+| Persistência | PostgreSQL com Entity Framework Core, Npgsql e migrations versionadas. |
+| Autenticação | ASP.NET Core Identity para usuários, senhas, tokens de confirmação e bloqueio de tentativas. |
+| Extração | AngleSharp para interpretar HTML, aplicar seletores CSS e normalizar o texto. |
+| Agendamento | `dev.ps1` chama o endpoint interno a cada minuto no ambiente local. |
+
+O navegador acessa a API pela origem do Next.js. O proxy encaminha `/api/*` para `API_ORIGIN`, mantendo o fluxo de sessão e CSRF na mesma origem.
+
+### Persistência e processamento
+
+As entidades principais são `ApplicationUser`, `Monitor`, `CheckRun`, `Snapshot`, `ChangeEvent`, `Notification` e `EmailOutbox`.
+
+O processamento utiliza transações e bloqueios `FOR UPDATE SKIP LOCKED` para distribuir trabalhos concorrentes. Cada trabalho recebe uma **lease**, uma reserva temporária com token de posse. Uma reserva expirada pode ser retomada; o token é conferido antes de concluir a execução.
+
+Uma mudança, sua nova versão e os alertas correspondentes são gravados na mesma transação. O envio de e-mail ocorre depois, a partir da outbox. Essa separação permite repetir entregas sem perder o registro da mudança quando o provedor falha.
+
+## Estrutura do repositório
+
+```text
+backend/
+  src/WebChangeRadar.Api/
+    Configuration/       Configuração local e readiness de desenvolvimento
+    Data/                Entidades, DbContext e migrations
+    Features/            Auth, Monitors, Checks, Notifications e Demo
+    Services/            Coleta, extração e detecção de mudanças
+  tests/
+    WebChangeRadar.UnitTests/
+    WebChangeRadar.IntegrationTests/
+frontend/
+  src/app/               Rotas e páginas
+  src/components/        Componentes de interface e tutorial
+  src/lib/               Cliente HTTP e consultas com SWR
+  scripts/               Inicialização HTTPS local
+scripts/                 Supervisão dos processos de desenvolvimento
+tests/dev/               Testes dos scripts e integração do ambiente
+.github/workflows/       Integração contínua
+```
+
+## Execução local
+
+### Pré-requisitos
+
+O fluxo integrado é destinado a **Windows 11 com Windows PowerShell 5.1** e requer:
+
+- SDK .NET 10.
+- Node.js 22.19+ ou 24.6+, com npm.
+- PostgreSQL acessível e bancos separados para desenvolvimento e testes.
+
+Docker é opcional. O arquivo [docker-compose.yml](docker-compose.yml) fornece apenas o PostgreSQL, usando a imagem `postgres:17-alpine`; não inicia a API nem o frontend.
+
+### Configuração inicial
+
+Na raiz do repositório, copie o arquivo de exemplo **somente se `.env` ainda não existir**:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Edite `.env` e configure `ConnectionStrings__DefaultConnection`, `WEBCHANGE_TEST_CONNECTION` e `InternalJobs__Token`. Use um segredo aleatório para o token interno. O banco de testes deve ter nome diferente do banco de desenvolvimento.
+
+Os bancos e o servidor PostgreSQL devem existir antes do setup. Se optar pelo Compose, configure também `POSTGRES_PASSWORD` e execute `docker compose up -d postgres`. O script de inicialização do banco de testes é executado na criação inicial do volume; não recria bancos em volumes existentes.
+
+Prepare dependências e certificados, restaure a ferramenta do EF Core e aplique as migrations:
 
 ```powershell
 .\setup-dev.ps1
-```
-
-O setup verifica ferramentas, instala dependências com `npm ci` se estiverem ausentes e prepara HTTPS. Use `-InstallDependencies` para reinstalar explicitamente a partir do lockfile. Não sobrescreve `.env` e não aplica migrations. Na primeira configuração do banco, aplique-as conscientemente:
-
-```powershell
 dotnet tool restore
 dotnet ef database update --project backend/src/WebChangeRadar.Api --startup-project backend/src/WebChangeRadar.Api
 ```
 
-O setup reutiliza o certificado de desenvolvimento do .NET e solicita sua confiança no Windows quando necessário. Exporta o par PEM para `%LOCALAPPDATA%\WebChangeRadar\https`, em uma pasta com ACL restrita ao usuário, **fora do repositório**. O Next usa esse certificado explicitamente, sem download de mkcert, sem geração a cada execução e sem fallback para HTTP. Reexecute o setup após expiração/remoção do certificado. Não use `dotnet dev-certs https --clean` como preparação habitual.
+O setup instala dependências do frontend quando ausentes e prepara certificados HTTPS. Ele não sobrescreve `.env`, não cria bancos e não aplica migrations. Para reinstalar dependências a partir do lockfile, use `.\setup-dev.ps1 -InstallDependencies`.
 
-Se a política padrão do PowerShell bloquear scripts, abra uma sessão apenas para este uso (sem alterar a política permanente do Windows):
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass
-```
-
-Dentro dessa sessão, os comandos `setup-dev.ps1` e `start-dev.ps1` funcionam normalmente. Uma política definida pela organização precisa ser tratada com seu administrador.
-
-### Iniciar o ambiente
+### Iniciar e encerrar
 
 ```powershell
 .\start-dev.ps1
 ```
 
-O script verifica dependências, configuração, portas, certificados e acesso real ao PostgreSQL com as migrations existentes. Compila a API e executa um preflight somente de leitura; **não aplica migrations nem reinstala dependências**. Em seguida, aguarda a API, verifica a página HTTPS e o proxy do frontend e inicia o `dev.ps1` existente. Só anuncia **AMBIENTE PRONTO** após autenticar o scheduler. O agendamento continua imediato e a cada minuto, sequencialmente, pulando disparos intermediários se uma execução demorar. Esse comando ativa o processamento normal dos monitores de desenvolvimento.
+O inicializador verifica ferramentas, portas, certificados, conexão ao banco e migrations; depois inicia API, frontend e agendador. Aguarde **AMBIENTE PRONTO**. O comando ativa o processamento normal dos monitores existentes.
 
 | Serviço | Endereço padrão |
 | --- | --- |
-| Frontend | https://localhost:3000 |
-| API HTTPS | https://localhost:7010 |
-| API HTTP do perfil existente | http://localhost:5010 |
+| Interface | https://localhost:3000 |
 | Liveness da API | https://localhost:7010/health |
 | Readiness de desenvolvimento | https://localhost:7010/health/ready |
 
-As URLs da API vêm de `Properties/launchSettings.json`, perfil `https`; as portas são verificadas antes de iniciar. Uma porta ocupada gera erro, com PID quando disponível; o script não mata outros programas nem aceita qualquer serviço já existente. O Next recebe uma porta explícita e nunca deve escolher 3001 automaticamente. Para uma alteração intencional, use `-FrontendPort 3001`; ajuste também `Email__PublicBaseUrl` se utilizar links de e-mail. `-TimeoutSeconds 180` amplia o limite por etapa (padrão: 120 s).
+O perfil `https` também abre a API em `http://localhost:5010`; a interface usa o destino HTTPS. Para encerrar os processos iniciados pela sessão, pressione **Ctrl+C** no terminal do inicializador.
 
-O navegador chama `/api/*` na origem do Next, que encaminha para a API HTTPS. `API_ORIGIN` é definido no subprocesso do frontend a partir do perfil. O launcher do frontend aplica `NODE_OPTIONS=--use-system-ca` somente ao Next e seus workers, preservando as opções adicionais do terminal. Não é necessário digitar `$env:`. `TRUST_STORES=system` é uma opção do mkcert e não participa deste fluxo; Java/NSS não são modificados. Não são usados `NODE_TLS_REJECT_UNAUTHORIZED=0` nem callbacks que ignorem certificados.
+O início diário não reinstala dependências nem aplica migrations. As URLs são derivadas do perfil da API, e o frontend recebe a origem correspondente. Use `-FrontendPort 3001` para uma troca intencional de porta e ajuste os links de e-mail se necessário. Para problemas de certificados, portas ou execução de scripts, consulte [DEVELOPMENT.md](DEVELOPMENT.md).
 
-### Encerrar
+### Execução separada
 
-```text
-Ctrl+C
-```
-
-A saída contínua identifica `[API]`, `[WEB]` e `[JOBS]`, preserva os erros e oculta os segredos conhecidos. Os logs ficam no terminal, sem arquivos persistentes. Falha na inicialização ou saída inesperada de qualquer componente encerra a sessão inteira. Um Windows Job Object possui apenas as árvores iniciadas pela sessão; seu fechamento termina os descendentes mesmo se um processo intermediário já tiver saído. Não há encerramento global de `node.exe` ou `dotnet.exe`. Travas por repositório impedem dois inicializadores ou schedulers simultâneos.
-
-O encerramento pelo Job Object é uma terminação controlada do grupo, sem promessa de drenagem das requisições em andamento. Transações incompletas são revertidas pelo PostgreSQL; leases da fila preservam o mecanismo de recuperação existente. Detalhes, decisões e limitações estão em [DEVELOPMENT.md](DEVELOPMENT.md).
-
-### Iniciar cada serviço separadamente
-
-Após o mesmo setup, continuam disponíveis:
+Depois da configuração inicial, os componentes podem ser iniciados em três terminais:
 
 ```powershell
-# Terminal 1, na raiz
+# Terminal 1 — raiz do repositório
 dotnet run --project backend/src/WebChangeRadar.Api --launch-profile https
 
-# Terminal 2
-cd frontend
+# Terminal 2 — diretório frontend
 npm.cmd run dev
 
-# Terminal 3, na raiz
+# Terminal 3 — raiz do repositório
 .\dev.ps1
-# Ou uma única chamada de processamento: .\dev.ps1 -Once
 ```
 
-O `npm run dev` usa o mesmo launcher HTTPS, valida a confiança da API antes de iniciar e preserva `API_ORIGIN` quando fornecido. O scheduler separado mantém seus avisos recuperáveis; na sessão integrada, `-FailOnError` transforma falhas de comunicação/processamento em encerramento visível. `Ctrl+C` em cada terminal separado encerra somente o respectivo serviço. Encerre-os antes de usar o inicializador integrado.
+Para uma única rodada do agendador, use `.\dev.ps1 -Once`. Encerre os componentes separados antes de usar o inicializador integrado.
 
-### Configuração e solução de problemas
+O launcher `npm run dev` e os scripts integrados são específicos para Windows. Em Linux/macOS, a execução manual exige preparar a confiança TLS e chamar o Next diretamente com certificado e chave explícitos; o fluxo integrado não oferece suporte a essas plataformas.
 
-| Situação | Ação |
+## Configuração
+
+O arquivo [.env.example](.env.example) documenta os valores esperados, sem credenciais reais. A API carrega `.env` somente em `Development`, sem substituir configurações já presentes. Em outros ambientes, forneça os valores pela configuração da hospedagem.
+
+| Variável | Uso |
 | --- | --- |
-| PostgreSQL indisponível | Inicie seu serviço PostgreSQL existente e confira a conexão em `.env`. O preflight valida conexão/autenticação e migrations, sem alterar dados. |
-| Migrations pendentes | Revise e aplique `dotnet ef database update` manualmente. |
-| Porta 3000, 7010 ou 5010 ocupada | Encerre a instância correspondente ou ajuste explicitamente a configuração. |
-| Certificado ausente, expirado ou não confiável | Execute `.\setup-dev.ps1`; aceite a confiança local e reinicie o navegador se necessário. |
-| Node não reconhece `--use-system-ca` | Instale Node 22.19+ ou 24.6+. Não desative TLS. |
-| Dependências do frontend ausentes | Execute `.\setup-dev.ps1 -InstallDependencies` ou `npm.cmd ci` em `frontend`. |
-| Scheduler não autentica | Confira `InternalJobs__Token`; variáveis do processo e configurações locais podem ter prioridade sobre `.env`. Nenhum valor é exibido. |
-| Outra sessão/scheduler ativo | Encerre a outra execução. Arquivos de trava vazios podem permanecer em `%TEMP%`; sua existência não significa que a trava esteja ocupada. |
-| Timeout ou processo encerra | Leia as linhas do serviço antes do erro. Resolva a causa; não há reinício infinito. |
+| `ConnectionStrings__DefaultConnection` | Conexão PostgreSQL da aplicação. Obrigatória. |
+| `InternalJobs__Token` | Segredo Bearer do endpoint de processamento. Necessário para o agendador. |
+| `WEBCHANGE_TEST_CONNECTION` | Conexão de um banco distinto, com permissão para criar e remover esquemas de teste. |
+| `API_ORIGIN` | Destino HTTPS do proxy Next.js; padrão `https://localhost:7010`. O inicializador integrado define o valor no subprocesso do frontend. |
+| `DevelopmentCheckIntervalMinutes` | Intervalo de 1 a 59 minutos para acelerar verificações apenas em desenvolvimento. Não altera a frequência salva. |
+| `ManualCheckCooldownMinutes` | Intervalo entre pedidos manuais; padrão cinco minutos. Zero é permitido apenas em desenvolvimento. |
+| `Email__Mode` | `File` para testes locais ou `Smtp` para entrega SMTP. E-mail é opcional. |
+| `Email__PublicBaseUrl` | Origem HTTPS da interface, usada nos links de confirmação e alteração. |
+| `Email__FileDirectory` | Diretório das mensagens no modo `File`, disponível somente em desenvolvimento. |
+| `Email__Host`, `Email__Port`, `Email__From` | Servidor, porta e remetente SMTP. Porta padrão: 587. |
+| `Email__Username`, `Email__Password` | Credenciais do servidor SMTP. |
+| `POSTGRES_PASSWORD`, `POSTGRES_PORT` | Configuração do Compose opcional; não substitui a connection string da API. |
 
-Além das duas variáveis obrigatórias, `DevelopmentCheckIntervalMinutes=2` permite intervalos de 1 a 59 minutos apenas em `Development`, mantendo o agendamento normal salvo. Remova a variável e reinicie para voltar aos intervalos normais. `ManualCheckCooldownMinutes=0` permite solicitações manuais consecutivas somente em desenvolvimento. As opções `Email__*` são opcionais e estão descritas adiante; não é necessário SMTP para iniciar. `POSTGRES_*` serve ao Docker Compose opcional e não substitui a connection string da API.
+Não versione `.env`, senhas, tokens ou chaves privadas de certificados.
 
-### Testes dos scripts e integração real
+## Modo de demonstração
 
-Os testes usam o Pester 3.4 fornecido pelo Windows PowerShell ou Pester 4.x; não exigem PowerShell 7, rede externa nem banco:
+Na tela de login, **Explorar demonstração** inicia uma sessão de visitante sem solicitar e-mail ou senha. Cada visitante recebe exemplos próprios, isolados das demais contas.
 
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/dev/Run-Tests.ps1
+O exemplo principal representa um concurso fictício. O histórico inicial já contém uma prorrogação de prazo. Ao clicar em **Simular mudança na página**, o prazo é prorrogado em mais cinco dias e o conteúdo passa pelo mesmo extrator e detector utilizados pelos outros monitores. **Ver o que mudou** abre a comparação entre as datas anterior e nova.
+
+O histórico inicial é preparado para demonstração; as mudanças solicitadas pelo botão são processadas na hora, sem depender do agendador. O guia de cinco passos pode ser pulado, fechado com Escape e reaberto em **Rever tutorial**.
+
+| Regra | Comportamento |
+| --- | --- |
+| Duração | Até duas horas, sem renovação automática. |
+| Monitoramentos | Limite de três, incluindo dois exemplos iniciais. Excluir um exemplo libera sua vaga. |
+| E-mails | Bloqueados no servidor e na interface; notificações internas permanecem disponíveis. |
+| Simulações | Intervalo mínimo de dez segundos, sem trabalho pendente ou em andamento; revisão máxima 20 por exemplo. |
+| Entrada | Até cinco chamadas por hora/IP e no máximo cem sessões de demonstração armazenadas. |
+| Limpeza | Remove sessões expiradas e seus dados ao iniciar a API, a cada quinze minutos enquanto ela está ativa e antes de criar outra demonstração. |
+
+A autorização rejeita sessões expiradas mesmo antes da limpeza. Solicitar entrada novamente reutiliza a sessão válida e não substitui uma conta normal autenticada. Exemplos têm conteúdo fixado pelo sistema; um monitor com URL própria utiliza a coleta pública normal e suas restrições.
+
+## API HTTP
+
+As rotas de dados exigem sessão e respeitam a propriedade dos recursos. As escritas feitas pelo cliente exigem CSRF: obtenha `requestToken` em `GET /api/auth/csrf` e envie-o no cabeçalho `X-CSRF-TOKEN`. Obtenha um novo token após login, cadastro ou logout.
+
+### Rotas principais
+
+| Método | Rota | Finalidade |
+| --- | --- | --- |
+| `GET` | `/api/auth/csrf` | Emitir token CSRF. |
+| `POST` | `/api/auth/register`, `/api/auth/login` | Cadastrar e autenticar. Não exigem sessão prévia, mas exigem CSRF. |
+| `POST` | `/api/auth/logout` | Encerrar a sessão. |
+| `GET` | `/api/auth/me` | Consultar o usuário e a condição de demonstração da sessão. |
+| `GET`, `POST` | `/api/monitors` | Listar e criar monitores. |
+| `GET`, `PUT`, `DELETE` | `/api/monitors/{id}` | Consultar, editar e excluir um monitor. |
+| `PATCH` | `/api/monitors/{id}/status` | Pausar ou reativar com `status: paused` ou `active`. |
+| `POST` | `/api/monitors/{id}/checks` | Solicitar verificação manual; retorna `202 Accepted`. |
+| `GET` | `/api/monitors/{id}/checks` | Consultar verificações. |
+| `GET` | `/api/monitors/{id}/changes` | Consultar alterações. |
+| `GET` | `/api/changes/{id}` | Obter versões anterior/nova e trechos removidos/adicionados. |
+| `GET` | `/api/dashboard` | Obter contadores do painel. |
+| `GET` | `/api/notifications` | Listar notificações. |
+| `PATCH` | `/api/notifications/{id}/read` | Marcar notificação como lida. |
+| `GET` | `/api/notifications/email-status` | Consultar disponibilidade, confirmação e contagens de e-mails pendentes/falhos. |
+| `POST` | `/api/notifications/request-email-confirmation` | Solicitar confirmação de endereço. |
+| `GET` | `/api/notifications/confirm-email` | Validar o link de confirmação com `userId` e `token`, sem exigir sessão. |
+
+A criação e a edição de monitores recebem os campos abaixo. A edição dos exemplos de demonstração é bloqueada; eles podem ser pausados, reativados ou excluídos.
+
+```json
+{
+  "name": "Comunicados do concurso",
+  "url": "https://example.com/concursos",
+  "intervalMinutes": 60,
+  "contentSelector": "main",
+  "keywords": ["prorrogado", "retificação"],
+  "emailAlertsEnabled": false
+}
 ```
 
-Exercitam configuração, ordem, timeouts, TLS, falhas, cancelamento, isolamento de ambiente e processos auxiliares reais com descendentes. Não encerram processos do usuário. Não foram adicionados ao workflow Linux; os jobs existentes de backend e frontend permanecem compatíveis.
+O endereço acima ilustra o contrato. Para validar coleta real, use uma página HTML pública sob seu controle. `contentSelector`, `keywords` e `emailAlertsEnabled` são opcionais. Os intervalos aceitos são `60`, `360` e `1440` minutos; cada palavra-chave deve ter até 60 caracteres.
 
-Para um teste real opcional no Windows, com o setup concluído e `WEBCHANGE_TEST_CONNECTION` apontando para outro banco:
+As listagens paginadas retornam `items`, `page`, `pageSize` e `totalCount`. A listagem de monitores aceita `status`; os históricos aceitam `from` e `to` em UTC, e verificações também aceitam `result`. Notificações aceitam o filtro `unread`. O tamanho de página deve estar entre 1 e 100, com padrão 20. Erros da API usam o formato Problem Details, com mensagens de validação quando aplicável.
 
-```powershell
-dotnet run --project tests/dev/IntegrationProbe
-# Para conferir Ctrl+C no terminal:
-dotnet run --project tests/dev/IntegrationProbe -- --ctrl-c
-```
+### Demonstração e operação
 
-Esse teste cria um esquema vazio descartável no banco de testes, aplica migrations somente nesse esquema, inicia os três serviços, verifica página HTTPS, proxy, CSRF e scheduler autenticado sem trabalhos/e-mails, encerra o inicializador e confere as portas. Remove o esquema em `finally`. O modo padrão testa também a limpeza pelo Windows quando o inicializador é terminado abruptamente. Não execute contra um banco de produção; se o próprio processo de teste for morto à força, um esquema `dev_e2e_*` pode precisar de remoção manual.
+| Método | Rota | Proteção e comportamento |
+| --- | --- | --- |
+| `POST` | `/api/auth/demo` | CSRF e limite de requisições; inicia ou reutiliza uma sessão. |
+| `GET` | `/api/demo/pages/{id}` | Somente o proprietário autenticado do exemplo. Retorna HTML. |
+| `POST` | `/api/demo/monitors/{id}/advance` | Sessão de demonstração proprietária e CSRF; simula uma mudança. |
+| `POST` | `/internal/jobs/process-due` | Segredo em `Authorization: Bearer <token>`; agenda e processa até dez verificações e depois até dez entregas de e-mail por chamada. |
+| `GET` | `/health` | Liveness da API; não valida o banco. |
+| `GET` | `/health/ready` | Banco e migrations; disponível somente em `Development`. |
+| `GET` | `/internal/jobs/health` | Readiness autenticada do agendador, sem processar trabalhos; somente em `Development`. |
 
-Os testes de backend usam `WEBCHANGE_TEST_CONNECTION`: cada fixture cria e remove um esquema isolado, com migrations. A conexão precisa apontar para um banco diferente do desenvolvimento e permitir criação de esquemas. Sem conexão válida os testes de integração falham. Os comandos de backend, frontend, lint, typecheck e build estão na seção **Validação e publicação**.
+O documento OpenAPI fica disponível em `/openapi/v1.json` somente em desenvolvimento.
 
-### Linux/macOS
+## Segurança e consistência
 
-`start-dev.ps1`, `setup-dev.ps1`, o novo `npm run dev` e os testes de processos são específicos para Windows. Para execução manual nesses sistemas, prepare certificados confiáveis conforme sua plataforma, inicie a API com `dotnet run`, invoque o Next diretamente com `npx next dev --hostname localhost --port 3000 --experimental-https --experimental-https-key <chave-fora-do-repo> --experimental-https-cert <certificado-fora-do-repo>` e configure a confiança TLS do Node na API. O comando `npm run dev` agora seleciona o fluxo Windows; em outros sistemas use o comando Next explícito. O endpoint interno continua aceitando um scheduler externo. Docker Compose permanece uma alternativa opcional apenas para PostgreSQL. O fluxo integrado não promete suporte multiplataforma.
+- **Sessões:** cookies `Secure`, `HttpOnly` e `SameSite=Strict`, com prefixo `__Host-`. Senhas são gerenciadas pelo Identity; tentativas incorretas podem bloquear temporariamente a conta. Login e cadastro têm limite de dez requisições por minuto/IP.
+- **Autorização:** consultas e ações são filtradas pelo proprietário. DTOs definem os contratos HTTP, sem expor diretamente as entidades de persistência.
+- **CSRF:** cabeçalho e cookie antiforgery protegem as operações de escrita da interface.
+- **SSRF:** a coleta bloqueia endereços privados e locais, valida DNS e redirecionamentos e conecta o socket somente a IPs aprovados. Não existe liberação geral de `localhost` para a demonstração.
+- **Limites de coleta:** resposta de até 512 KiB, até cinco redirecionamentos e dez segundos para a cadeia de requisições. Somente respostas HTML/XHTML são aceitas.
+- **Concorrência:** o limite de três monitores é verificado sob bloqueio da linha do usuário. Trabalhos e entregas usam reservas temporárias, e a outbox possui uma chave única por alteração.
+- **Conteúdo coletado:** as versões são exibidas como texto pelo React, sem interpretar o HTML da página monitorada.
 
-## Autenticação
-
-As rotas ficam sob `/api/auth`: `POST /register`, `POST /login`, `POST /logout` e `GET /me`. Cadastro cria a conta e inicia a sessão. `/me` e `/logout` exigem autenticação. Identity gerencia hashes de senha e bloqueio temporário após tentativas incorretas. Login e cadastro têm limite de dez requisições por minuto por IP.
-
-A interface acessa a API por **mesma origem**, via proxy, usando HTTPS. Antes de cada escrita, faça `GET /api/auth/csrf` e envie o `requestToken` recebido no cabeçalho `X-CSRF-TOKEN`. Após cadastro, login ou logout, obtenha um novo token. Os cookies de sessão e CSRF são `Secure`, `HttpOnly` e `SameSite=Strict`; o JavaScript não precisa lê-los. O navegador envia os cookies automaticamente nas requisições da mesma origem.
-
-Para uma implantação com várias instâncias, será necessário compartilhar as chaves de Data Protection que assinam os cookies. A configuração de produção ainda não faz parte desta etapa.
-
-## Monitoramentos
-
-As rotas autenticadas em `/api/monitors` permitem criar, listar, consultar, editar e excluir monitoramentos. `PATCH /api/monitors/{id}/status` recebe `{"status":"paused"}` ou `{"status":"active"}`. Criação e edição recebem `name`, `url` e `intervalMinutes` (60, 360 ou 1440), além dos campos opcionais `contentSelector`, `keywords` (até dez expressões de até 60 caracteres) e `emailAlertsEnabled`. Há no máximo três monitoramentos por usuário. Escritas exigem o cabeçalho CSRF descrito acima.
-
-A listagem aceita `status=active|paused`, `page` (a partir de 1) e `pageSize` (1 a 100, padrão 20). Retorna `items`, `page`, `pageSize` e `totalCount`. O monitor novo começa ativo e disponível para a primeira verificação imediatamente. Alterar a URL ou o seletor marca uma nova linha de base e antecipa a próxima verificação; alterar somente o intervalo a agenda a partir da atualização. Ao pausar, `nextCheckAt` fica nulo; reativar agenda uma verificação imediata. O histórico anterior é preservado.
-
-Os contratos HTTP usam DTOs (`MonitorRequest` e `MonitorResponse`) para não expor diretamente a entidade do EF Core. `TimeProvider` fornece o horário UTC para agendamento e facilita testes determinísticos. Uma transação com bloqueio da linha do usuário mantém o limite de três monitores mesmo com criações simultâneas.
-
-## Verificações, histórico e notificações
-
-Configure `InternalJobs__Token` com um segredo aleatório. Em desenvolvimento, `dev.ps1` chama `POST /internal/jobs/process-due` com `Authorization: Bearer <segredo>` a cada minuto. O endpoint permanece disponível para um agendador externo: cria trabalhos para monitores vencidos e processa até dez verificações por chamada. O banco guarda trabalhos pendentes, leases temporárias e resultados. Uma lease expirada pode ser retomada, e só o detentor atual do token pode concluir uma execução. Uma falha HTTP registra um resultado `failed`, sem criar alteração.
-
-### Preparação para Google Cloud Scheduler
-
-Em um futuro deploy, crie **um** job HTTP com cron `* * * * *`, método `POST` e destino HTTPS `/internal/jobs/process-due`. Use uma conta de serviço dedicada com `roles/run.invoker` no serviço Cloud Run e configure token OIDC com audiência igual à URL base do serviço. O Cloud Scheduler envia esse token no cabeçalho `Authorization`. Antes do deploy, adapte a autenticação da rota para aceitar a identidade OIDC validada pelo Cloud Run **sob uma configuração explícita de produção**, mantendo o segredo Bearer para o desenvolvimento local; o endpoint atual exige o segredo Bearer e ainda não aceita OIDC como substituto. Não exponha o serviço sem a proteção IAM nem grave segredos na definição do job. Configure o timeout e monitore falhas, atrasos e custo. O deploy não faz parte desta etapa. Consulte a [documentação de autenticação do Cloud Scheduler](https://docs.cloud.google.com/scheduler/docs/http-target-auth) e a [integração com Cloud Run](https://docs.cloud.google.com/run/docs/triggering/using-scheduler).
-
-`POST /api/monitors/{id}/checks` enfileira uma verificação manual e retorna `202 Accepted`; exige sessão e CSRF e monitor ativo. O intervalo mínimo entre pedidos manuais é configurado por `ManualCheckCooldownMinutes`, com padrão de cinco minutos. Em `Development`, defina `ManualCheckCooldownMinutes=0` no `.env` para permitir pedidos consecutivos; fora de `Development`, o mínimo continua sendo cinco minutos. `GET /api/monitors/{id}/checks` e `GET /api/monitors/{id}/changes` oferecem histórico paginado com filtros `from` e `to` em UTC; o histórico de verificações também aceita `result`. `GET /api/changes/{id}` retorna textos anterior/novo e trechos removidos/incluídos. `GET /api/dashboard` retorna contadores. `GET /api/notifications` lista alertas paginados, com filtro opcional `unread`; `PATCH /api/notifications/{id}/read` marca um alerta como lido e exige CSRF. Todos esses dados são filtrados pelo usuário autenticado.
-
-A primeira leitura bem-sucedida cria o baseline. Leituras com texto normalizado idêntico não geram outra versão. Uma alteração cria snapshot e evento na mesma transação, com alerta interno somente se o filtro de palavras-chave corresponder. Alterar a URL ou o seletor inicia novo baseline e preserva o histórico anterior. A limpeza por retenção permanece para uma etapa posterior.
-
-## Seletor CSS e palavras-chave
-
-O campo **Seletor CSS** aceita, por exemplo, `main`, `.noticias` ou `#avisos`. Apenas o texto visível dos elementos encontrados entra no hash e no diff. Uma área sem correspondência registra `selector_no_match` na verificação, sem criar snapshot vazio ou alerta falso. Mudanças fora da área selecionada não alteram o histórico. Um seletor inválido é rejeitado ao salvar. Trocar o seletor redefine o baseline; trocar somente as palavras-chave não o redefine.
-
-As palavras-chave são expressões separadas por linha ou vírgula no formulário. Sem elas, toda mudança real gera alerta. Com elas, uma mudança gera alerta se o **novo texto monitorado** contém qualquer expressão, sem diferenciar maiúsculas e minúsculas. O termo pode já estar presente em uma parte que não mudou. Mudanças que não correspondem ainda aparecem no histórico e no diff.
+As chaves de Data Protection precisam de armazenamento persistente na implantação e compartilhamento quando houver múltiplas instâncias. A configuração de produção ainda está pendente.
 
 ## Alertas por e-mail
 
-Ative **Alertas por e-mail** no monitor. Apenas mudanças reais que passam pelo filtro de palavras-chave geram um pedido de envio. O endereço de destino é o e-mail confirmado da conta; baseline, falhas e contas sem confirmação não geram e-mail. O pedido entra na tabela `EmailOutbox` na mesma transação do evento. O endpoint central processa depois até dez entregas por chamada, com claim concorrente, lease, até cinco tentativas e backoff. Pedidos pendentes por mais de 24 horas expiram, evitando envio tardio após longa indisponibilidade. Os estados `pending`, `sending`, `sent` e `failed` ficam no banco; o painel de notificações mostra pendências e falhas da conta. Falhas de entrega não removem a notificação interna. Uma chave única por alteração evita dois pedidos lógicos, mas o protocolo SMTP não garante entrega exatamente uma vez após uma interrupção entre envio e gravação de `sent`.
+O envio está implementado por SMTP com TLS e por arquivos locais para desenvolvimento. Sem configuração, a aplicação continua funcionando com notificações internas. **A integração HTTP com Brevo ainda não foi implementada.**
 
-Sem configuração de e-mail, a API continua funcionando e o canal aparece como indisponível. Para testar sem enviar mensagens reais, acrescente ao `.env` em `Development`:
+Uma entrega requer opt-in no monitor, e-mail confirmado da conta e correspondência no filtro de palavras-chave. Baselines e falhas de coleta não geram e-mail. A outbox permite até cinco tentativas, com backoff e recuperação de reservas expiradas. Falhas de entrega não removem a notificação interna.
+
+A chave única evita pedidos lógicos duplicados por alteração. Entretanto, uma interrupção entre o envio SMTP e a gravação de sucesso pode causar uma nova entrega: não há garantia de envio exatamente uma vez.
+
+### Teste local sem envio externo
+
+Acrescente ao `.env` e reinicie a API em desenvolvimento:
 
 ```dotenv
 Email__Mode=File
@@ -178,17 +310,17 @@ Email__FileDirectory=.local-emails
 Email__PublicBaseUrl=https://localhost:3000
 ```
 
-Reinicie a API, cadastre-se e, no formulário de monitor, clique em **Enviar confirmação**. Abra o arquivo novo em `.local-emails` e visite o link de confirmação. Ative os alertas no monitor, faça uma leitura inicial e altere uma página HTML pública sob seu controle. `localhost` e IPs privados são bloqueados pela proteção SSRF. Após `powershell -NoProfile -ExecutionPolicy Bypass -File ./dev.ps1 -Once` ou a próxima rodada do scheduler, confira a notificação interna e o novo arquivo de e-mail. O arquivo de sandbox é ignorado pelo Git e pode conter o endereço da conta e a URL monitorada.
+Entre com uma conta normal, solicite **Enviar confirmação** no formulário de monitor e abra o link salvo no arquivo de e-mail. O diretório é relativo ao diretório de execução da API, salvo quando informado como caminho absoluto.
 
-Para SMTP real, defina `Email__Mode=Smtp`, `Email__Host`, `Email__Port`, `Email__From`, `Email__Username`, `Email__Password` e `Email__PublicBaseUrl` (origem HTTPS do frontend), com segredos apenas no ambiente ou secret manager. O envio usa TLS. Não há provedor contratado ou entrega real habilitada neste repositório. Revise verificação de domínio, limites do provedor e prevenção de abuso antes de permitir cadastros públicos.
+Depois, habilite os alertas, crie a leitura inicial de uma página pública sob seu controle, altere seu texto e execute uma rodada do agendador. A nova mensagem será gravada no diretório configurado. Os arquivos podem conter dados da conta e estão ignorados pelo Git.
 
-## Validação e publicação
+Para SMTP, configure `Email__Mode=Smtp` e as variáveis `Email__*` descritas anteriormente. A disponibilidade do canal depende dessas configurações e do acesso ao servidor de envio.
 
-### Integração contínua
+## Testes e integração contínua
 
-O workflow [CI](.github/workflows/ci.yml) roda em pushes para `main` e pull requests destinados a `main`. Os jobs **Backend (.NET 10)** e **Frontend (Node 22)** aparecem separadamente na aba **Actions** do GitHub. Abra uma execução e o job desejado para ver os logs, a quantidade de testes, a duração e os nomes dos testes que falharam. Os artefatos `backend-test-results` (TRX) e `frontend-test-results` (JUnit XML) ficam na seção **Artifacts** da execução, inclusive quando um teste falha. O CI remoto ainda precisa ser confirmado após o primeiro push.
+### Backend
 
-O backend usa fakes de rede e e-mail, diretórios temporários para o modo File e um PostgreSQL temporário com banco `webchange_test`. Cada classe de testes de integração cria e remove um esquema isolado; migrations são aplicadas nesse esquema. A conexão `WEBCHANGE_TEST_CONNECTION` vem do ambiente no CI e pode vir do `.env` localmente; se estiver ausente, os testes de integração falham em vez de serem ignorados. Para executar os mesmos comandos localmente, configure essa conexão para um banco **diferente** do desenvolvimento. Na raiz do repositório:
+Na raiz do repositório:
 
 ```powershell
 dotnet restore WebChangeRadar.slnx
@@ -197,7 +329,19 @@ dotnet test backend/tests/WebChangeRadar.UnitTests/WebChangeRadar.UnitTests.cspr
 dotnet test backend/tests/WebChangeRadar.IntegrationTests/WebChangeRadar.IntegrationTests.csproj --configuration Release --no-build
 ```
 
-Se a API local em execução bloquear arquivos de saída no Windows, use `dotnet test WebChangeRadar.slnx --no-restore -p:OutputPath=bin/Audit/ -p:UseAppHost=false`. O transporte SMTP real e sites públicos não são exercitados pelos testes. No diretório `frontend`, execute:
+Os testes unitários cobrem regras, coleta, extração, comparação e envio. Os testes de integração usam `WebApplicationFactory` e PostgreSQL real, incluindo autenticação, propriedade de recursos, migrations, processamento, outbox e isolamento/expiração de demonstrações.
+
+Cada fixture cria e remove um esquema isolado no banco indicado por `WEBCHANGE_TEST_CONNECTION`. A ausência de uma conexão válida faz os testes de integração falharem. Sites públicos e transporte SMTP real não são exercitados pela suíte; esses serviços usam substitutos controlados.
+
+Se a API em execução bloquear os arquivos de compilação no Windows, use uma saída separada:
+
+```powershell
+dotnet test WebChangeRadar.slnx --no-restore -p:OutputPath=bin/Audit/ -p:UseAppHost=false
+```
+
+### Frontend
+
+No diretório `frontend`:
 
 ```powershell
 npm.cmd ci
@@ -207,6 +351,35 @@ npm.cmd run lint
 npm.cmd run build
 ```
 
-Para validação manual, use uma página HTML pública de teste sob seu controle: crie o monitor com seletor `main` e palavra-chave `lançamento`; rode a primeira checagem, altere apenas um `aside` e confirme que não há mudança; altere o texto de `main` sem o termo e confirme histórico sem alerta; altere `main` incluindo o termo e confirme alerta. A lista e as notificações devem se atualizar em até cerca de 30 segundos com a aba visível ou ao clicar **Atualizar**. Um monitor vencido exibe **aguardando verificação** até a conclusão real. O scheduler local continua sendo único, a cada minuto, e respeita a frequência de cada monitor. Em 30 dias, um job externo por minuto representa aproximadamente 43.200 invocações para todos os usuários juntos; as coletas HTTP são consumo adicional.
+A suíte usa Vitest e Testing Library para verificar o cliente HTTP, consultas, formulários de autenticação, navegação, comparação e interação com a demonstração e o tutorial.
 
-O deploy permanece pendente: validar uma hospedagem que execute o servidor Next.js com proxy de mesma origem, configurar Data Protection compartilhado, adaptar autenticação OIDC do endpoint interno para Cloud Scheduler/Cloud Run, definir banco gerenciado, retenção e rollback, e conferir preços e cotas atuais. Não há infraestrutura publicada nem recursos pagos ativados.
+### Ambiente e CI
+
+Os scripts de desenvolvimento têm testes Pester 3.4/4.x e um teste integrado opcional. Consulte [DEVELOPMENT.md](DEVELOPMENT.md) para requisitos, isolamento e procedimentos.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/dev/Run-Tests.ps1
+dotnet run --project tests/dev/IntegrationProbe
+```
+
+O workflow [CI](.github/workflows/ci.yml) executa em pushes para `main` e pull requests destinados a `main`. Os jobs de backend e frontend verificam build/testes e, no frontend, lint e tipos. O backend utiliza PostgreSQL temporário no job. Relatórios TRX e JUnit são publicados como artefatos, inclusive quando há falhas. Os testes dos scripts Windows não fazem parte dos jobs Linux.
+
+## Limitações e próximos passos
+
+| Situação atual | Consequência |
+| --- | --- |
+| Coleta de HTML sem navegador | Conteúdo carregado apenas por JavaScript, páginas autenticadas e mudanças visuais não são acompanhados. |
+| Comparação por bloco de linhas | O diff remove o início e o fim iguais e mostra o bloco intermediário; mudanças distantes podem incluir linhas que permaneceram iguais. |
+| Agendamento externo | Fora da simulação, verificações e entregas dependem de chamadas ao endpoint interno. O PowerShell local não representa um agendador de produção. |
+| Histórico sem retenção automática geral | Dados de contas normais crescem com o uso. A limpeza automática atual é específica das sessões de demonstração. |
+| Configuração de e-mail opcional | A implementação SMTP existe; a integração HTTP com Brevo e a validação do provedor real estão pendentes. |
+| Operação em produção pendente | Ainda faltam preparação da hospedagem, persistência de chaves, agendamento, readiness de produção e procedimentos de backup/rollback. |
+
+O deploy ainda não foi concluído. A configuração precisa preservar o proxy de mesma origem e o HTTPS, aplicar migrations de forma controlada e revisar os avisos de segurança das dependências antes da publicação. Autenticação OIDC do endpoint interno não está implementada; atualmente ele exige o segredo Bearer.
+
+## Documentação complementar
+
+- [DEVELOPMENT.md](DEVELOPMENT.md): preparação e diagnóstico do ambiente local, certificados, supervisão de processos e testes dos scripts.
+- [frontend/DESIGN.md](frontend/DESIGN.md): direção visual, componentes, responsividade e acessibilidade da interface.
+- [.env.example](.env.example): referência de configuração local.
+- [.github/workflows/ci.yml](.github/workflows/ci.yml): comandos e ambiente da integração contínua.
