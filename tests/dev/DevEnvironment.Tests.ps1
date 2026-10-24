@@ -47,10 +47,10 @@ Describe 'Development configuration' {
     }
     It 'redacts tokens, embedded database passwords and bearer headers' {
         Add-Type -AssemblyName System.Data
-        $values = @{ InternalJobs__Token = 'test-token-123'; ConnectionStrings__DefaultConnection = 'Host=localhost;Password=test-password' }
+        $values = @{ InternalJobs__Token = 'test-token-123'; ConnectionStrings__DefaultConnection = 'Host=localhost;Password=test-password'; Email__BrevoApiKey = 'test-brevo-key' }
         $secrets = Get-DevRedactions $values
-        $text = Protect-DevText 'test-token-123 test-password Bearer other-value' $secrets
-        $text | Should Not Match 'test-token-123|test-password|other-value'
+        $text = Protect-DevText 'test-token-123 test-password test-brevo-key Bearer other-value' $secrets
+        $text | Should Not Match 'test-token-123|test-password|test-brevo-key|other-value'
     }
     It 'distinguishes certificate failures from connection failures' {
         (Test-DevTlsFailure ([Security.Authentication.AuthenticationException]::new('TLS'))) | Should Be $true

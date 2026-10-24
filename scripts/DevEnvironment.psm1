@@ -67,7 +67,7 @@ function Get-DevRedactions {
     $all = @{} + $Values
     foreach ($entry in [Environment]::GetEnvironmentVariables().GetEnumerator()) { $all[$entry.Key] = $entry.Value }
     foreach ($name in $all.Keys) {
-        if ($name -match '(?i)password|token|secret|connection') {
+        if ($name -match '(?i)password|token|secret|connection|apikey') {
             $value = [string]$all[$name]
             if ($value.Length -gt 0) { $secrets.Add($value) }
             if ($name -match '(?i)connection') {

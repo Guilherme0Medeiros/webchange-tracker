@@ -3,6 +3,8 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.HttpOverrides;
 using System.Threading.RateLimiting;
 using WebChangeRadar.Api.Data;
 using WebChangeRadar.Api.Configuration;
@@ -15,6 +17,14 @@ using WebChangeRadar.Api.Features.Notifications;
 using WebChangeRadar.Api.Features.Demo;
 
 var builder = WebApplication.CreateBuilder(args);
+// Activated only for Production on Render, whose ingress owns the nearest hop.
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    options.ForwardLimit = 1;
+    options.KnownIPNetworks.Clear();
+    options.KnownProxies.Clear();
+});
 
 if (builder.Environment.IsDevelopment())
 {
@@ -33,6 +43,12 @@ builder.Services.AddDbContext<ApplicationDbContext>((services, options) =>
         ?? throw new InvalidOperationException("ConnectionStrings:DefaultConnection is required.");
     options.UseNpgsql(connectionString);
 });
+if (builder.Environment.IsProduction())
+{
+    builder.Services.AddDataProtection()
+        .SetApplicationName("WebChangeRadar")
+        .PersistKeysToDbContext<ApplicationDbContext>();
+}
 builder.Services.AddIdentityCore<ApplicationUser>(options =>
 {
     options.User.RequireUniqueEmail = true;
@@ -111,7 +127,7 @@ builder.Services.AddOpenApi();
 builder.Services.AddRateLimiter(options =>
 {
     options.AddPolicy("demo-start", context => RateLimitPartition.GetFixedWindowLimiter(
-        context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        ClientAddress.Resolve(context),
         _ => new FixedWindowRateLimiterOptions
         {
             PermitLimit = 5, Window = TimeSpan.FromHours(1), QueueLimit = 0, AutoReplenishment = true
@@ -121,7 +137,7 @@ builder.Services.AddRateLimiter(options =>
         new ValueTask(Results.Problem(statusCode: StatusCodes.Status429TooManyRequests,
             title: "Muitas solicitações. Aguarde e tente novamente.").ExecuteAsync(context.HttpContext));
     options.AddPolicy("auth", context => RateLimitPartition.GetFixedWindowLimiter(
-        context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        ClientAddress.Resolve(context),
         _ => new FixedWindowRateLimiterOptions
         {
             PermitLimit = 10,
@@ -136,11 +152,16 @@ builder.Services.AddSingleton<IContentExtractor, ContentExtractor>();
 builder.Services.AddScoped<CheckProcessor>();
 builder.Services.AddScoped<EmailOutboxProcessor>();
 builder.Services.AddSingleton<IChangeEmailSender, SmtpChangeEmailSender>();
+builder.Services.AddHttpClient("Brevo", client => client.Timeout = TimeSpan.FromSeconds(10))
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+    .RemoveAllLoggers();
 builder.Services.AddSingleton<CheckSchedule>();
 builder.Services.AddScoped<DemoSessions>();
 builder.Services.AddHostedService<DemoCleanupWorker>();
 
 var app = builder.Build();
+if (app.Environment.IsProduction() && app.Configuration.GetValue<bool>("RENDER"))
+    app.UseForwardedHeaders();
 
 if (app.Environment.IsDevelopment() && args.Contains("--dev-check", StringComparer.Ordinal))
 {
@@ -171,6 +192,18 @@ app.UseStatusCodePages(async statusContext =>
     if (!context.Request.Path.StartsWithSegments("/api")) return;
     await Results.Problem(statusCode: context.Response.StatusCode).ExecuteAsync(context);
 });
+if (app.Environment.IsProduction())
+{
+    app.MapGet("/health/ready", async (ApplicationDbContext database, CancellationToken cancellationToken) =>
+    {
+        var ready = await DevelopmentReadiness.CheckDatabaseAsync(database, cancellationToken);
+        return Results.Json(new
+        {
+            service = "WebChangeRadar.Api",
+            status = ready ? "ready" : "unavailable"
+        }, statusCode: ready ? StatusCodes.Status200OK : StatusCodes.Status503ServiceUnavailable);
+    });
+}
 if (app.Environment.IsDevelopment())
 {
     app.MapOpenApi();

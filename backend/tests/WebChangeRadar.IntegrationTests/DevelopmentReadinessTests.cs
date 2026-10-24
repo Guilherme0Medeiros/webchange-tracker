@@ -4,6 +4,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 using Xunit;
 
@@ -11,16 +12,18 @@ namespace WebChangeRadar.IntegrationTests;
 
 public sealed class DevelopmentReadinessTests(PostgreSqlFixture database) : IClassFixture<PostgreSqlFixture>
 {
-    private WebApplicationFactory<Program> CreateFactory(string connection, string environment = "Development") =>
+    private WebApplicationFactory<Program> CreateFactory(string connection, string environment = "Development", bool render = false) =>
         new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment(environment);
+            builder.ConfigureLogging(logging => logging.ClearProviders());
             builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(
                 new Dictionary<string, string?>
                 {
                     ["ConnectionStrings:DefaultConnection"] = connection,
                     ["InternalJobs:Token"] = "test-readiness-token",
-                    ["WEBCHANGE_DEV_SESSION"] = "test-session"
+                    ["WEBCHANGE_DEV_SESSION"] = "test-session",
+                    ["RENDER"] = render.ToString()
                 }));
         });
 
@@ -81,13 +84,33 @@ public sealed class DevelopmentReadinessTests(PostgreSqlFixture database) : ICla
     }
 
     [Fact]
-    public async Task DevelopmentProbesAreNotMappedInProduction()
+    public async Task ProductionReadinessOmitsDevelopmentSessionAndSchedulerProbe()
     {
         using var factory = CreateFactory(database.ConnectionString, "Production");
         using var client = factory.CreateClient();
         using var ready = await client.GetAsync("/health/ready");
         using var jobs = await client.GetAsync("/internal/jobs/health");
-        Assert.Equal(HttpStatusCode.NotFound, ready.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, ready.StatusCode);
+        using var json = JsonDocument.Parse(await ready.Content.ReadAsStringAsync());
+        Assert.Equal("ready", json.RootElement.GetProperty("status").GetString());
+        Assert.False(json.RootElement.TryGetProperty("session", out _));
         Assert.Equal(HttpStatusCode.NotFound, jobs.StatusCode);
+    }
+
+    [Theory]
+    [InlineData(true, HttpStatusCode.OK)]
+    [InlineData(false, HttpStatusCode.InternalServerError)]
+    public async Task ForwardedHttpsIsAcceptedOnlyOnRender(bool render, HttpStatusCode expected)
+    {
+        using var factory = CreateFactory(database.ConnectionString, "Production", render);
+        using var client = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("http://localhost"), AllowAutoRedirect = false
+        });
+        client.DefaultRequestHeaders.Add("X-Forwarded-Proto", "https");
+        using var response = await client.GetAsync("/api/auth/csrf");
+        Assert.Equal(expected, response.StatusCode);
+        if (render)
+            Assert.Contains(response.Headers.GetValues("Set-Cookie"), value => value.Contains("secure", StringComparison.OrdinalIgnoreCase));
     }
 }

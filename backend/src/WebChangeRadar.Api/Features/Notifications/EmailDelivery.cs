@@ -16,14 +16,19 @@ public interface IChangeEmailSender
     Task SendConfirmationAsync(string recipient, string link, CancellationToken cancellationToken);
 }
 
-public sealed class SmtpChangeEmailSender(IConfiguration configuration, IHostEnvironment environment) : IChangeEmailSender
+public sealed class SmtpChangeEmailSender(IConfiguration configuration, IHostEnvironment environment,
+    IHttpClientFactory? httpClients = null) : IChangeEmailSender
 {
     private bool ValidBaseUrl => Uri.TryCreate(configuration["Email:PublicBaseUrl"], UriKind.Absolute,
         out var uri) && uri.Scheme == Uri.UriSchemeHttps;
     private bool FileMode => environment.IsDevelopment() &&
         configuration["Email:Mode"] == "File" &&
         !string.IsNullOrWhiteSpace(configuration["Email:FileDirectory"]);
+    private bool BrevoMode => configuration["Email:Mode"] == "Brevo";
     public bool IsConfigured => ValidBaseUrl && (FileMode ||
+        BrevoMode && httpClients is not null &&
+        MailAddress.TryCreate(configuration["Email:From"], out _) &&
+        !string.IsNullOrWhiteSpace(configuration["Email:BrevoApiKey"]) ||
         configuration["Email:Mode"] == "Smtp" &&
         !string.IsNullOrWhiteSpace(configuration["Email:Host"]) &&
         !string.IsNullOrWhiteSpace(configuration["Email:From"]) &&
@@ -38,14 +43,16 @@ public sealed class SmtpChangeEmailSender(IConfiguration configuration, IHostEnv
         var subject = $"Mudança detectada: {email.MonitorName.Replace('\r', ' ').Replace('\n', ' ')}";
         var plain = $"Mudança detectada em {email.MonitorName}\nURL: {email.Url}\n" +
             $"Detectada em: {email.DetectedAt:u}\nDetalhes: {link}";
-        var html = $"<p>Mudança detectada em {WebUtility.HtmlEncode(email.MonitorName)}</p>" +
-            $"<p>URL: {WebUtility.HtmlEncode(email.Url)}</p>" +
-            $"<p>Detectada em: {WebUtility.HtmlEncode(email.DetectedAt.ToString("u"))}</p>" +
-            $"<p><a href=\"{WebUtility.HtmlEncode(link)}\">Ver detalhes</a></p>";
+        var html = EmailTemplates.Change(email, link);
         if (FileMode)
         {
             await WriteFileAsync(email.Recipient, subject, plain + "\n\nHTML:\n" + html,
                 cancellationToken);
+            return;
+        }
+        if (BrevoMode)
+        {
+            await SendBrevoAsync(email.Recipient, subject, plain, html, cancellationToken);
             return;
         }
         using var message = new MailMessage(configuration["Email:From"]!, email.Recipient)
@@ -70,19 +77,28 @@ public sealed class SmtpChangeEmailSender(IConfiguration configuration, IHostEnv
     public async Task SendConfirmationAsync(string recipient, string link, CancellationToken cancellationToken)
     {
         if (!IsConfigured) throw new InvalidOperationException("email_not_configured");
+        var plain = $"Confirme seu endereço para receber alertas: {link}";
+        var html = EmailTemplates.Confirmation(link);
         if (FileMode)
         {
             await WriteFileAsync(recipient, "Confirme seu e-mail no WebChange Radar",
-                $"Confirme seu endereço para receber alertas: {link}", cancellationToken);
+                plain + "\n\nHTML:\n" + html, cancellationToken);
+            return;
+        }
+        if (BrevoMode)
+        {
+            await SendBrevoAsync(recipient, "Confirme seu e-mail no WebChange Radar",
+                plain, html, cancellationToken);
             return;
         }
         using var message = new MailMessage(configuration["Email:From"]!, recipient)
         {
             Subject = "Confirme seu e-mail no WebChange Radar",
             SubjectEncoding = Encoding.UTF8,
-            Body = $"Confirme seu endereço para receber alertas: {link}",
+            Body = plain,
             BodyEncoding = Encoding.UTF8
         };
+        message.AlternateViews.Add(AlternateView.CreateAlternateViewFromString(html, Encoding.UTF8, "text/html"));
         using var client = new SmtpClient(configuration["Email:Host"]!,
             configuration.GetValue<int?>("Email:Port") ?? 587)
         {
@@ -91,6 +107,26 @@ public sealed class SmtpChangeEmailSender(IConfiguration configuration, IHostEnv
             Timeout = 10000
         };
         await client.SendMailAsync(message, cancellationToken);
+    }
+
+    private async Task SendBrevoAsync(string recipient, string subject, string plain, string html,
+        CancellationToken cancellationToken)
+    {
+        using var client = httpClients!.CreateClient("Brevo");
+        using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.brevo.com/v3/smtp/email");
+        request.Headers.Add("api-key", configuration["Email:BrevoApiKey"]);
+        request.Headers.Accept.ParseAdd("application/json");
+        request.Content = System.Net.Http.Json.JsonContent.Create(new
+        {
+            sender = new { email = configuration["Email:From"],
+                name = configuration["Email:FromName"] ?? "WebChange Radar" },
+            to = new[] { new { email = recipient } },
+            subject, textContent = plain, htmlContent = html
+        });
+        using var response = await client.SendAsync(request, cancellationToken);
+        // Never include provider bodies, API keys or confirmation tokens in exceptions/logs.
+        if (response.StatusCode != HttpStatusCode.Created)
+            throw new HttpRequestException("brevo_delivery_failed", null, response.StatusCode);
     }
 
     private async Task WriteFileAsync(string recipient, string subject, string body,
