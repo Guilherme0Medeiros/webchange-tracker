@@ -13,9 +13,12 @@ import { PageHeader } from "@/components/page-header";
 import { MetricCard } from "@/components/metric-card";
 import { MonitorRow } from "@/components/monitor-row";
 import { DemoLab } from "@/components/demo-lab";
+import { AccountTutorial } from "@/components/account-tutorial";
+import { useAccount } from "@/components/demo-session";
 
 const PAGE_SIZE = 10;
 export default function DashboardPage() {
+  const account = useAccount();
   const [filter, setFilter] = useState("");
   const [page, setPage] = useState(1);
   const stats = useRadarQuery<Dashboard>("/dashboard");
@@ -28,6 +31,7 @@ export default function DashboardPage() {
   return <>
     <PageHeader eyebrow="Visão geral / observação contínua" title="Painel" description="Um ponto de observação para tudo que muda nas suas páginas." actions={<><RefreshButton refreshing={refreshing} onClick={refresh} /><Button asChild><Link href="/monitors/new" data-tour="new-monitor"><Plus className="h-3.5 w-3.5" aria-hidden="true" />Novo monitoramento</Link></Button></>} />
     <DemoLab />
+    {account && !account.isDemo && <AccountTutorial userId={account.id} />}
     {error && <div className="mb-5"><ErrorState message={error.message} retry={refresh} /></div>}
     {loading ? (!error && <Loading />) : <>
       <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-border bg-border xl:grid-cols-4">
