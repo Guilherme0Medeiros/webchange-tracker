@@ -9,6 +9,8 @@ export type Change = { id: string; monitorId: string; oldSnapshotId: string; new
 export type ChangeDetail = { id: string; monitorId: string; detectedAt: string; oldText: string; newText: string; removed: string[]; added: string[] };
 export type Notification = { id: string; changeEventId: string; monitorId: string; createdAt: string; readAt: string | null };
 
+import { ensureServiceReady, forgetServiceReadiness } from "@/lib/service-connection";
+
 type Problem = { title?: string; detail?: string; errors?: Record<string, string[]> };
 const unexpectedError = "Não foi possível concluir a solicitação. Tente novamente mais tarde.";
 
@@ -32,14 +34,18 @@ export const userError = (cause: unknown, fallback = unexpectedError) =>
   cause instanceof ApiError ? cause.message : fallback;
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  try { await ensureServiceReady(); }
+  catch { throw new ApiError(503, "O serviço demorou para responder. Aguarde e tente novamente."); }
   let response: Response;
   try {
-    response = await fetch(`/api${path}`, { ...init, credentials: "same-origin", cache: "no-store", headers: { ...init.headers } });
+    response = await fetch(`/api${path}`, { ...init, signal: AbortSignal.timeout(30_000), credentials: "same-origin", cache: "no-store", headers: { ...init.headers } });
   } catch (cause) {
+    forgetServiceReadiness();
     console.error("API network request failed", cause);
     throw new ApiError(0, "Não foi possível conectar ao serviço. Verifique sua conexão e tente novamente.");
   }
   if (!response.ok) {
+    if ([502, 503, 504].includes(response.status)) forgetServiceReadiness();
     const isProblem = response.headers.get("Content-Type")?.toLowerCase().includes("application/problem+json");
     const parsed = isProblem ? await response.json().catch(() => null) : null;
     const problem: Problem = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};

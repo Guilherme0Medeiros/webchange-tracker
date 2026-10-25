@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { get, mutate } from "@/lib/api";
+vi.mock("@/lib/service-connection", () => ({ ensureServiceReady: vi.fn().mockResolvedValue(undefined), forgetServiceReadiness: vi.fn() }));
 
 afterEach(() => vi.unstubAllGlobals());
 

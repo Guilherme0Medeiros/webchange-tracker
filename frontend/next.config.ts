@@ -10,7 +10,6 @@ const nextConfig: NextConfig = {
       ...(process.env.NODE_ENV === "development"
         ? [{ source: "/api/dev/ready", destination: `${apiOrigin}/health/ready` }]
         : []),
-      { source: "/api/:path*", destination: `${apiOrigin}/api/:path*` },
     ];
   },
 };
