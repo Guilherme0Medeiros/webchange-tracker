@@ -1,0 +1,13 @@
+**
+!backend/
+!backend/src/
+!backend/src/WebChangeRadar.Api/
+!backend/src/WebChangeRadar.Api/**
+**/bin/**
+**/obj/**
+**/.env*
+**/appsettings.Development.json
+**/appsettings.Local.json
+**/*.pfx
+**/*.key
+**/.local-emails/**

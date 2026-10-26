@@ -22,4 +22,6 @@ TestResults/
 .tools/
 .dotnet/
 .dotnet-install.ps1
+__pycache__/
+*.pyc
 docs/

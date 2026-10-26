@@ -1,0 +1,29 @@
+services:
+  - type: web
+    name: webchange-radar-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health/ready
+    envVars:
+      - key: ASPNETCORE_ENVIRONMENT
+        value: Production
+      - key: ConnectionStrings__DefaultConnection
+        sync: false
+      - key: InternalJobs__Token
+        generateValue: true
+      - key: FrontendProxy__Token
+        generateValue: true
+      - key: Email__Mode
+        value: Brevo
+      - key: Email__BrevoApiKey
+        sync: false
+      - key: Email__From
+        sync: false
+      - key: Email__FromName
+        value: WebChange Radar
+      - key: Email__PublicBaseUrl
+        sync: false
+      - key: Logging__LogLevel__Microsoft.EntityFrameworkCore.Database.Command
+        value: Warning

@@ -14,6 +14,17 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  scheduler:
+    name: Online scheduler
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Scheduler tests (no network or credentials)
+        run: python3 -m unittest discover -s tests/jobs -v
+
   backend:
     name: Backend (.NET 10)
     runs-on: ubuntu-latest

@@ -1,0 +1,28 @@
+name: Scheduled checks
+
+on:
+  schedule:
+    - cron: '2-59/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scheduled-checks
+  cancel-in-progress: false
+
+jobs:
+  process-due:
+    if: github.event_name == 'workflow_dispatch' || vars.ENABLE_SCHEDULED_CHECKS == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Process pending checks and email deliveries
+        env:
+          WEBCHANGE_API_URL: ${{ vars.WEBCHANGE_API_URL }}
+          INTERNAL_JOBS_TOKEN: ${{ secrets.INTERNAL_JOBS_TOKEN }}
+        run: python3 scripts/process_due.py
