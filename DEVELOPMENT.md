@@ -1,5 +1,139 @@
 # Ambiente integrado de desenvolvimento
 
+## Banco hospedado no Neon
+
+O Neon usa PostgreSQL, portanto o projeto mantém o provider Npgsql e as migrations existentes. Crie um projeto no painel do Neon e abra **Connect** para obter host, banco, usuário e senha. Escolha uma região próxima ao backend.
+
+No `.env` local, substitua apenas `ConnectionStrings__DefaultConnection` pelo formato Npgsql abaixo. Em produção, configure a mesma chave como variável de ambiente da hospedagem; a API não carrega `.env` em Production.
+
+```dotenv
+ConnectionStrings__DefaultConnection=Host=ep-your-endpoint.region.aws.neon.tech;Port=5432;Database=neondb;Username=neondb_owner;Password=replace-with-neon-password;SSL Mode=VerifyFull;Channel Binding=Require;Timeout=30;Maximum Pool Size=10
+```
+
+Use o endpoint direto, sem `-pooler` no host, para aplicar migrations. Para esta API pequena, a conexão direta também pode ser usada em execução, com o pool local limitado a dez conexões. Não cole uma URL `postgresql://` no lugar da string Npgsql e não habilite `Trust Server Certificate`.
+
+Depois de preencher a conexão, execute na raiz do repositório:
+
+```powershell
+dotnet ef database update --project backend/src/WebChangeRadar.Api
+```
+
+O comando cria/atualiza as tabelas no banco selecionado; não copia usuários, monitores ou históricos do PostgreSQL local. Para preservar esses dados, faça uma migração separada com backup e restauração antes de mudar a conexão. Não aponte `WEBCHANGE_TEST_CONNECTION` para esse banco: mantenha um banco de testes separado cujo nome contenha `test`.
+
+O inicializador local continua verificando migrations pendentes antes de iniciar. O scheduler local fará verificações e enviará alertas usando o banco selecionado; pare a execução local antes de iniciar o ambiente publicado com o mesmo banco.
+
+Referências: [conexão com Neon](https://neon.com/docs/connect/connect-from-any-app), [pool e conexão direta](https://neon.com/docs/connect/connection-pooling), [validação TLS do Npgsql](https://www.npgsql.org/doc/security.html).
+
+## Atualizações de segurança
+
+As dependências ASP.NET Core/EF Core estão alinhadas em 10.0.16. O runtime ASP.NET Core usado para executar a API também precisa ser 10.0.16 ou posterior na linha 10.0; atualizar apenas os pacotes não atualiza o runtime instalado. Confira `dotnet --list-runtimes` e atualize o SDK/runtime antes do deploy. O CLI `dotnet-ef` deve acompanhar a versão do EF Core ao executar migrations.
+
+O frontend usa Next.js 15.5.31 ou posterior na linha 15. O `overrides` em `frontend/package.json` faz o Next utilizar a versão corrigida de PostCSS declarada pelo projeto, pois essa linha do Next ainda fixa uma versão antiga internamente. Preserve o lockfile e valide `npm.cmd audit` e `npm.cmd run build` ao atualizar essa configuração.
+
+## API no Render
+
+O `Dockerfile` na raiz publica somente a API, executa com usuário sem privilégios e usa ASP.NET Core 10.0.16. A porta HTTP interna vem de `PORT` (padrão 10000). O Render fornece HTTPS publicamente e encaminha a chamada por HTTP para o container. O `.dockerignore` restringe o contexto ao código da API e exclui configurações locais, certificados e artefatos.
+
+O `render.yaml` define um Web Service no plano Free. Para usar o Blueprint, publique os arquivos no repositório e, no painel do Render, selecione **New > Blueprint**, conecte o repositório e preencha as variáveis solicitadas. Também é possível criar um Web Service Docker manualmente com contexto na raiz, Dockerfile `./Dockerfile` e Health Check Path `/health/ready`.
+
+| Variável no Render | Valor |
+| --- | --- |
+| `ASPNETCORE_ENVIRONMENT` | `Production` |
+| `ConnectionStrings__DefaultConnection` | Conexão Npgsql do Neon com TLS. |
+| `InternalJobs__Token` | Segredo aleatório; o Blueprint gera um valor. O agendador externo deve usar o mesmo segredo. |
+| `FrontendProxy__Token` | Outro segredo gerado pelo Blueprint; copie para `API_PROXY_TOKEN` na Vercel. |
+| `Email__Mode` | `Brevo` |
+| `Email__BrevoApiKey` | Chave da API do Brevo. |
+| `Email__From` | Remetente verificado no Brevo. |
+| `Email__FromName` | `WebChange Radar` |
+| `Email__PublicBaseUrl` | Origem HTTPS definitiva do frontend na Vercel. |
+
+Não importe o `.env` local inteiro: senhas do PostgreSQL local, conexão de testes e ajustes exclusivos de Development não pertencem ao Render. Nenhuma credencial é incluída na imagem ou no Blueprint.
+
+Em Production, Data Protection persiste as chaves na tabela `DataProtectionKeys` do Neon com o nome de aplicação estável `WebChangeRadar`. Isso mantém cookies, antiforgery e tokens de confirmação válidos entre reinícios. Development mantém o armazenamento local existente. A mudança inicial para produção pode exigir um novo login. Não remova essa tabela nem compartilhe suas chaves com outras aplicações. As chaves são persistidas em XML sem criptografia adicional pela aplicação; restrinja o acesso ao banco e aos backups.
+
+Antes de iniciar a versão nova no Render ou localmente, aplique a migration `PersistDataProtectionKeys`:
+
+```powershell
+dotnet ef database update --project backend/src/WebChangeRadar.Api
+```
+
+O container não executa migrations automaticamente. `/health` verifica o processo; `/health/ready` consulta a conexão e migrations e retorna 200 ou 503, sem dados de conexão. A identificação de sessão local só aparece em Development.
+
+Quando `RENDER=true` (variável fornecida pela plataforma) e o ambiente é Production, a API processa `X-Forwarded-Proto` e `X-Forwarded-For` apenas do salto mais próximo. Isso permite cookies seguros atrás da terminação TLS. Essa configuração pressupõe o ingresso controlado do Render, que não expõe diretamente a porta do container. Não defina `RENDER=true` em um servidor exposto diretamente. A API não aceita `X-Forwarded-Host`. Para rate limiting, o proxy Next encaminha o endereço fornecido pela Vercel em um cabeçalho autenticado com `FrontendProxy__Token`. A API ignora endereços com token incorreto; acessos diretos usam o endereço do ingresso. Valide os limites também no ambiente publicado.
+
+O navegador deve continuar acessando a API pelo proxy `/api` do frontend, com `API_ORIGIN=https://seu-servico.onrender.com` na Vercel. Essa arquitetura usa a mesma origem para cookies e antiforgery, sem precisar liberar CORS entre domínios.
+
+Para validar a imagem quando Docker estiver disponível:
+
+```powershell
+docker build -t webchange-radar-api .
+docker run --rm -p 10000:10000 --env-file .env -e ASPNETCORE_ENVIRONMENT=Production webchange-radar-api
+```
+
+Esse comando local verifica `/health/ready` em HTTP; autenticação exige HTTPS e não deve ser testada por HTTP puro. Pare o ambiente local que usa o mesmo banco antes do teste. Para simular o Render, utilize um proxy HTTPS controlado.
+
+O deploy completo ainda depende do agendador online, da configuração do frontend e do teste dos fluxos públicos. O Blueprint prepara a API e não cria recursos externos no Neon, Brevo ou Vercel. Nesta máquina, Docker não está instalado; a publicação .NET e os testes podem ser executados, mas a construção da imagem precisa ser validada em um ambiente com Docker.
+
+Referências: [Web Services e TLS no Render](https://render.com/docs/web-services), [limitações do plano gratuito](https://render.com/docs/free), [Data Protection no EF Core](https://learn.microsoft.com/aspnet/core/security/data-protection/configuration/overview), [proxies no ASP.NET Core](https://learn.microsoft.com/aspnet/core/host-and-deploy/proxy-load-balancer).
+
+## Agendamento online com GitHub Actions
+
+O workflow `.github/workflows/scheduled-checks.yml` chama a API diretamente, sem passar pela Vercel. A cada cinco minutos (minutos 2, 7, 12 etc.), verifica `/health/ready` e então faz um único `POST /internal/jobs/process-due` com autenticação Bearer. O backend seleciona apenas monitores vencidos e trabalhos pendentes, mantendo os intervalos individuais de 60, 360 ou 1440 minutos. Cada chamada processa até dez verificações e dez entregas de e-mail. Filas maiores podem precisar de vários ciclos.
+
+Depois que a API estiver publicada, abra **Settings > Secrets and variables > Actions** no repositório e configure:
+
+| Tipo | Nome no GitHub | Valor |
+| --- | --- | --- |
+| Variable | `WEBCHANGE_API_URL` | Origem HTTPS da API no Render, sem caminho: `https://seu-servico.onrender.com`. |
+| Secret | `INTERNAL_JOBS_TOKEN` | Exatamente o valor de `InternalJobs__Token` configurado no Render. |
+| Variable | `ENABLE_SCHEDULED_CHECKS` | `true` para habilitar os disparos automáticos. |
+
+Se o Blueprint gerou o token, copie esse valor do painel do Render para o Secret do GitHub. Não use a chave do Brevo como token de jobs. O `.env` local não é enviado ao GitHub e não precisa mudar para ativar o agendamento online. O workflow não recebe credenciais do banco nem do Brevo.
+
+Para ativar com segurança operacional:
+
+1. Publique o workflow e o script na branch padrão do repositório.
+2. Configure a URL e o Secret, mantendo `ENABLE_SCHEDULED_CHECKS` ausente ou `false`.
+3. Pare o agendador local se ele usa o mesmo banco de produção.
+4. Abra **Actions > Scheduled checks > Run workflow** e execute na branch padrão. O disparo manual valida a configuração mesmo com a agenda desabilitada.
+5. Confirme a execução e as contagens no log; depois defina `ENABLE_SCHEDULED_CHECKS=true`.
+
+O script espera a API acordar com até seis sondagens de 30 segundos, com pausas de cinco segundos. O POST tem timeout de três minutos e não é repetido no mesmo ciclo: se a conexão cair, o servidor pode já ter processado o trabalho. As filas e leases do backend permitem retomada nos ciclos seguintes. Execuções do workflow usam o mesmo grupo de concorrência e não interrompem uma execução em andamento. Não há garantia de entrega de e-mail exatamente uma vez.
+
+O cliente exige HTTPS, recusa redirecionamentos e envia o token apenas ao endpoint de processamento. Falhas não imprimem respostas completas, credenciais nem exceções de transporte. Consulte o log do Render quando o workflow informar falha no banco ou nas migrations. As contagens de entregas indicam itens processados, não confirmação de recebimento na caixa de entrada.
+
+O GitHub Actions pode atrasar ou descartar execuções agendadas durante sobrecarga. Em repositórios públicos, a agenda é desativada após 60 dias sem atividade. O disparo mínimo é de cinco minutos; uma verificação manual de um monitor real também pode aguardar o próximo ciclo. Repositórios privados estão sujeitos à franquia de minutos da conta. Essas limitações tornam a solução apropriada para demonstração, sem promessa de horário exato. Para suspender o agendamento, altere `ENABLE_SCHEDULED_CHECKS` para `false` ou desabilite o workflow.
+
+Validação local sem chamadas externas:
+
+```powershell
+python -m unittest discover -s tests/jobs -v
+```
+
+Esses testes também executam no CI. O PowerShell `dev.ps1` continua sendo o agendador do ambiente local; a agenda do GitHub só começa após publicar e configurar o workflow.
+
+Referências: [eventos agendados no GitHub Actions](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule), [Secrets no Actions](https://docs.github.com/en/actions/security-for-github-actions/security-guides/using-secrets-in-github-actions).
+
+## Publicação do frontend na Vercel
+
+1. Publique os commits no GitHub. Crie o serviço no Render usando o Blueprint, preencha Neon/Brevo e confirme `/health/ready`. As migrations já aplicadas precisam corresponder à versão publicada.
+2. Na Vercel, importe o repositório, selecione **Root Directory = frontend** e **Framework Preset = Next.js**. Use os comandos e a saída padrão; não configure exportação estática, pois o proxy usa Route Handlers Node.
+3. Configure `API_ORIGIN=https://seu-servico.onrender.com` (sem caminho) e `API_PROXY_TOKEN` com o valor exato de `FrontendProxy__Token` do Render. Veja `frontend/.env.example`. Não use prefixo `NEXT_PUBLIC_`: são variáveis exclusivas do servidor.
+4. Publique o frontend e ajuste `Email__PublicBaseUrl` no Render para a origem definitiva `https://seu-projeto.vercel.app`. Enquanto a Vercel não fornecer o domínio, pode manter temporariamente `https://localhost:3000`; não solicite e-mails até trocar esse valor e concluir o redeploy.
+5. Configure o agendamento no GitHub conforme a seção anterior, teste o disparo manual e habilite a agenda. Pare o agendador local se usa o mesmo banco.
+6. Valide no domínio publicado: demonstração, cadastro, logout/login, confirmação, criação de monitor, verificação e alerta. A imagem Docker e o ingresso das hospedagens ainda precisam dessa validação real.
+
+O proxy `/api/[...path]` encaminha cookies/CSRF, preserva múltiplos `Set-Cookie` e impede cache. O destino é fixado por `API_ORIGIN`, com caminhos restritos à API pública. Redirecionamentos são recusados, exceto o link de confirmação de e-mail, que pode voltar a `/dashboard` na própria origem. Cabeçalhos Radar enviados pelo visitante são substituídos. O endereço fornecido pelo ingresso da Vercel é encaminhado com um segredo separado do token de agendamento.
+
+O cliente consulta `/api/service-status` antes das chamadas, sem enviar cookies ao backend na sondagem. Requisições concorrentes compartilham a espera e o resultado positivo é reutilizado por 30 segundos. Após três segundos, aparece uma mensagem sobre a inicialização do serviço. A espera termina após aproximadamente 90 segundos com erro e possibilidade de tentar novamente. Apenas sondagens são repetidas: login, cadastros e alterações não são reenviados automaticamente. Se a resposta de uma gravação for perdida, confira o estado no sistema antes de repeti-la. O servidor limita sondagens a oito segundos e chamadas normais a 25 segundos.
+
+Contas normais recebem um guia no primeiro acesso ao painel: URL/frequência, foco do texto, primeira leitura, confirmação/alertas e comparação. O fechamento fica salvo por usuário neste navegador; **Como usar o Radar** reabre o guia. A demonstração mantém seu tutorial separado e seus exemplos temporários.
+
+O `.env` local permanece independente. A Vercel não recebe credenciais do banco nem do Brevo. Mudanças de variáveis na Vercel exigem um novo deployment; use o domínio principal para os links de e-mail.
+
+Referências: [Next.js na Vercel](https://vercel.com/docs/frameworks/nextjs), [cabeçalhos da Vercel](https://vercel.com/docs/headers/request-headers).
+
 ## Decisões e auditoria
 
 O repositório usa .NET 10, Next.js 15, PostgreSQL local e o scheduler HTTP de `dev.ps1`. O perfil `https` declara HTTPS em 7010 e HTTP em 5010. A interface usa cookies seguros e antiforgery, fazendo proxy de `/api/*` pelo servidor Next para `API_ORIGIN`, cujo padrão é `https://localhost:7010`. O `.env` é carregado pela API somente em Development; configurações já presentes têm prioridade. O scheduler mantém a prioridade do token do ambiente sobre o arquivo.
@@ -28,7 +162,7 @@ A sequência é:
 
 As sondagens têm timeout, repetição limitada pelo prazo, verificação de processo e diagnóstico específico de TLS. O padrão é 120 segundos por etapa; solicitações individuais de readiness têm limite de três segundos. O preflight do banco tem limite de cinco segundos dentro da API e de 30 segundos no comando externo. O scheduler tem clientes separados para readiness (três segundos) e processamento (três minutos), sem modificar propriedades de um HttpClient já utilizado.
 
-`/health` permanece inalterado. `/health/ready`, `/internal/jobs/health` e o rewrite de readiness só existem em Development. A resposta contém somente serviço, status e uma identificação não secreta da execução. A autenticação interna reutiliza a mesma validação Bearer da rota de processamento.
+`/health` permanece inalterado. `/health/ready` existe também em Production, sem identificação de sessão. `/internal/jobs/health` e o rewrite local de readiness só existem em Development. A resposta local contém somente serviço, status e uma identificação não secreta da execução. A autenticação interna reutiliza a mesma validação Bearer da rota de processamento.
 
 ## Certificados e ambiente
 

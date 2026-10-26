@@ -68,7 +68,7 @@ flowchart LR
     Scheduler["Agendador HTTP"] -->|"POST /internal/jobs/process-due"| Api
     Api --> Db[("PostgreSQL")]
     Api -->|"Coleta de HTML"| Pages["Páginas públicas"]
-    Api -->|"Alertas e confirmação"| Email["SMTP ou arquivos locais"]
+    Api -->|"Alertas e confirmação"| Email["Brevo HTTP, SMTP ou arquivos locais"]
 ```
 
 | Camada | Tecnologias e responsabilidade |
@@ -195,10 +195,13 @@ O arquivo [.env.example](.env.example) documenta os valores esperados, sem crede
 | `API_ORIGIN` | Destino HTTPS do proxy Next.js; padrão `https://localhost:7010`. O inicializador integrado define o valor no subprocesso do frontend. |
 | `DevelopmentCheckIntervalMinutes` | Intervalo de 1 a 59 minutos para acelerar verificações apenas em desenvolvimento. Não altera a frequência salva. |
 | `ManualCheckCooldownMinutes` | Intervalo entre pedidos manuais; padrão cinco minutos. Zero é permitido apenas em desenvolvimento. |
-| `Email__Mode` | `File` para testes locais ou `Smtp` para entrega SMTP. E-mail é opcional. |
+| `Email__Mode` | `Brevo` para API HTTP, `File` para testes locais ou `Smtp` para SMTP. E-mail é opcional. |
+| `Email__BrevoApiKey` | Chave da API do Brevo, obrigatória no modo `Brevo`. Exclusiva do backend. |
+| `Email__FromName` | Nome do remetente no Brevo. Padrão: `WebChange Radar`. |
 | `Email__PublicBaseUrl` | Origem HTTPS da interface, usada nos links de confirmação e alteração. |
 | `Email__FileDirectory` | Diretório das mensagens no modo `File`, disponível somente em desenvolvimento. |
-| `Email__Host`, `Email__Port`, `Email__From` | Servidor, porta e remetente SMTP. Porta padrão: 587. |
+| `Email__From` | Endereço remetente. No Brevo, precisa estar cadastrado e verificado. |
+| `Email__Host`, `Email__Port` | Servidor e porta SMTP. Porta padrão: 587. |
 | `Email__Username`, `Email__Password` | Credenciais do servidor SMTP. |
 | `POSTGRES_PASSWORD`, `POSTGRES_PORT` | Configuração do Compose opcional; não substitui a connection string da API. |
 
@@ -275,7 +278,7 @@ As listagens paginadas retornam `items`, `page`, `pageSize` e `totalCount`. A li
 | `POST` | `/api/demo/monitors/{id}/advance` | Sessão de demonstração proprietária e CSRF; simula uma mudança. |
 | `POST` | `/internal/jobs/process-due` | Segredo em `Authorization: Bearer <token>`; agenda e processa até dez verificações e depois até dez entregas de e-mail por chamada. |
 | `GET` | `/health` | Liveness da API; não valida o banco. |
-| `GET` | `/health/ready` | Banco e migrations; disponível somente em `Development`. |
+| `GET` | `/health/ready` | Banco e migrations; em produção omite a identificação de sessão local. |
 | `GET` | `/internal/jobs/health` | Readiness autenticada do agendador, sem processar trabalhos; somente em `Development`. |
 
 O documento OpenAPI fica disponível em `/openapi/v1.json` somente em desenvolvimento.
@@ -290,15 +293,37 @@ O documento OpenAPI fica disponível em `/openapi/v1.json` somente em desenvolvi
 - **Concorrência:** o limite de três monitores é verificado sob bloqueio da linha do usuário. Trabalhos e entregas usam reservas temporárias, e a outbox possui uma chave única por alteração.
 - **Conteúdo coletado:** as versões são exibidas como texto pelo React, sem interpretar o HTML da página monitorada.
 
-As chaves de Data Protection precisam de armazenamento persistente na implantação e compartilhamento quando houver múltiplas instâncias. A configuração de produção ainda está pendente.
+Em produção, as chaves de Data Protection são persistidas na tabela `DataProtectionKeys` do PostgreSQL, com nome de aplicação estável, para preservar sessões e tokens entre reinícios. O desenvolvimento mantém o armazenamento local. Consulte [DEVELOPMENT.md](DEVELOPMENT.md#api-no-render) para implantação e proteção do acesso às chaves.
 
 ## Alertas por e-mail
 
-O envio está implementado por SMTP com TLS e por arquivos locais para desenvolvimento. Sem configuração, a aplicação continua funcionando com notificações internas. **A integração HTTP com Brevo ainda não foi implementada.**
+O envio está implementado pela API HTTPS do Brevo, por SMTP com TLS e por arquivos locais para desenvolvimento. Sem configuração, a aplicação continua funcionando com notificações internas.
 
 Uma entrega requer opt-in no monitor, e-mail confirmado da conta e correspondência no filtro de palavras-chave. Baselines e falhas de coleta não geram e-mail. A outbox permite até cinco tentativas, com backoff e recuperação de reservas expiradas. Falhas de entrega não removem a notificação interna.
 
-A chave única evita pedidos lógicos duplicados por alteração. Entretanto, uma interrupção entre o envio SMTP e a gravação de sucesso pode causar uma nova entrega: não há garantia de envio exatamente uma vez.
+A chave única evita pedidos lógicos duplicados por alteração. Entretanto, uma interrupção entre a aceitação pelo provedor e a gravação de sucesso pode causar uma nova entrega: não há garantia de envio exatamente uma vez. A aceitação pelo Brevo também não garante entrega na caixa de entrada; consulte os logs transacionais do provedor para rejeições e bounces.
+
+Para usar o Brevo:
+
+1. Crie uma conta no Brevo, habilite o envio transacional e cadastre/verifique seu remetente. Autentique o domínio quando aplicável, conforme as orientações do provedor.
+2. Gere uma **chave de API**, diferente da chave SMTP, e preencha o bloco abaixo no `.env` da raiz. Não use prefixo `NEXT_PUBLIC_` para a chave.
+3. Reinicie `start-dev.ps1`. No deploy, cadastre essas mesmas variáveis no serviço da API e use a URL pública do frontend.
+4. Entre com uma conta comum, solicite a confirmação na área de notificações e abra o link recebido. Ative os alertas por e-mail no monitor desejado.
+5. Após uma mudança detectada, o processamento de jobs envia o alerta pela fila. Localmente, o inicializador já executa esse processamento; em produção, o agendamento ainda precisa ser configurado.
+
+```dotenv
+Email__Mode=Brevo
+Email__BrevoApiKey=replace-with-your-api-key
+Email__From=your-verified-sender@example.com
+Email__FromName=WebChange Radar
+Email__PublicBaseUrl=https://localhost:3000
+```
+
+Ative somente um bloco de modo de e-mail. `Email__PublicBaseUrl` deve ser a origem HTTPS da interface, sem caminho adicional; os links passam pelo proxy `/api` do frontend. As sessões de demonstração continuam sem envio de e-mails.
+
+A integração usa `POST https://api.brevo.com/v3/smtp/email`, com timeout de 10 segundos, sem redirecionamentos nem repetição automática no transporte. Erros do provedor são tratados pelo fluxo existente: confirmação retorna indisponibilidade e alertas entram nas tentativas da outbox. Credenciais e corpo de erro do provedor não são registrados.
+
+Referência: [envio transacional na API do Brevo](https://developers.brevo.com/reference/send-transac-email). Os testes usam um transporte HTTP controlado; a validação com entrega real depende das suas credenciais e da liberação do remetente no provedor.
 
 ### Teste local sem envio externo
 
@@ -331,7 +356,7 @@ dotnet test backend/tests/WebChangeRadar.IntegrationTests/WebChangeRadar.Integra
 
 Os testes unitários cobrem regras, coleta, extração, comparação e envio. Os testes de integração usam `WebApplicationFactory` e PostgreSQL real, incluindo autenticação, propriedade de recursos, migrations, processamento, outbox e isolamento/expiração de demonstrações.
 
-Cada fixture cria e remove um esquema isolado no banco indicado por `WEBCHANGE_TEST_CONNECTION`. A ausência de uma conexão válida faz os testes de integração falharem. Sites públicos e transporte SMTP real não são exercitados pela suíte; esses serviços usam substitutos controlados.
+Cada fixture cria e remove um esquema isolado no banco indicado por `WEBCHANGE_TEST_CONNECTION`. A ausência de uma conexão válida faz os testes de integração falharem. Sites públicos, SMTP real e a API externa do Brevo não são exercitados pela suíte; esses serviços usam substitutos controlados.
 
 Se a API em execução bloquear os arquivos de compilação no Windows, use uma saída separada:
 
@@ -370,10 +395,10 @@ O workflow [CI](.github/workflows/ci.yml) executa em pushes para `main` e pull r
 | --- | --- |
 | Coleta de HTML sem navegador | Conteúdo carregado apenas por JavaScript, páginas autenticadas e mudanças visuais não são acompanhados. |
 | Comparação por bloco de linhas | O diff remove o início e o fim iguais e mostra o bloco intermediário; mudanças distantes podem incluir linhas que permaneceram iguais. |
-| Agendamento externo | Fora da simulação, verificações e entregas dependem de chamadas ao endpoint interno. O PowerShell local não representa um agendador de produção. |
+| Agendamento externo | O workflow de GitHub Actions aciona verificações e entregas a cada cinco minutos quando publicado e habilitado. Pode sofrer atrasos; consulte a configuração em DEVELOPMENT.md. |
 | Histórico sem retenção automática geral | Dados de contas normais crescem com o uso. A limpeza automática atual é específica das sessões de demonstração. |
-| Configuração de e-mail opcional | A implementação SMTP existe; a integração HTTP com Brevo e a validação do provedor real estão pendentes. |
-| Operação em produção pendente | Ainda faltam preparação da hospedagem, persistência de chaves, agendamento, readiness de produção e procedimentos de backup/rollback. |
+| Configuração de e-mail opcional | Brevo HTTP e SMTP implementados; a validação de entrega real depende das credenciais do provedor. |
+| Operação em produção pendente | Docker, Blueprint do Render, chaves persistentes, readiness, proxy Vercel e agendamento estão preparados; faltam publicação, configuração nos painéis, teste dos fluxos online e procedimentos de backup/rollback. |
 
 O deploy ainda não foi concluído. A configuração precisa preservar o proxy de mesma origem e o HTTPS, aplicar migrations de forma controlada e revisar os avisos de segurança das dependências antes da publicação. Autenticação OIDC do endpoint interno não está implementada; atualmente ele exige o segredo Bearer.
 
