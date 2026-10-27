@@ -5,6 +5,9 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Xunit;
 
@@ -95,6 +98,19 @@ public sealed class DevelopmentReadinessTests(PostgreSqlFixture database) : ICla
         Assert.Equal("ready", json.RootElement.GetProperty("status").GetString());
         Assert.False(json.RootElement.TryGetProperty("session", out _));
         Assert.Equal(HttpStatusCode.NotFound, jobs.StatusCode);
+    }
+
+    [Fact]
+    public async Task ProductionLivenessRemainsHealthyWithUnavailableDatabase()
+    {
+        using var factory = CreateFactory("Host=127.0.0.1;Port=1;Database=unused;Username=unused;Timeout=1", "Production")
+            .WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+                services.AddSingleton<IDataProtectionProvider>(new EphemeralDataProtectionProvider())));
+        using var client = factory.CreateClient();
+        for (var attempt = 0; attempt < 3; attempt++)
+            Assert.Equal("Healthy", await client.GetStringAsync("/health"));
+        using var ready = await client.GetAsync("/health/ready");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, ready.StatusCode);
     }
 
     [Theory]

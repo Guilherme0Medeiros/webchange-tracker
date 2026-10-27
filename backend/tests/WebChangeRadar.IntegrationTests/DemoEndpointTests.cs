@@ -140,8 +140,13 @@ public sealed class DemoEndpointTests(PostgreSqlFixture database, WebApplication
             db.Users.Add(new ApplicationUser { Id = "normal-account", UserName = "normal" });
             await db.SaveChangesAsync();
         }
-        await using (var scope = factory.Services.CreateAsyncScope())
-            Assert.True(await scope.ServiceProvider.GetRequiredService<DemoSessions>().CleanupAsync(default) >= 1);
+        using (var request = new HttpRequestMessage(HttpMethod.Post, "/internal/jobs/process-due"))
+        {
+            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", "demo-cleanup-token");
+            using var response = await active.SendAsync(request);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.True((await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("demosRemoved").GetInt32() >= 1);
+        }
         await using (var db = database.CreateContext())
         {
             Assert.False(await db.Users.AnyAsync(x => x.Id == expiredId));
@@ -155,7 +160,8 @@ public sealed class DemoEndpointTests(PostgreSqlFixture database, WebApplication
 
     private WebApplicationFactory<Program> Factory() => baseFactory.WithWebHostBuilder(builder =>
         builder.UseEnvironment("Testing").ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(
-            new Dictionary<string, string?> { ["ConnectionStrings:DefaultConnection"] = database.ConnectionString }))
+            new Dictionary<string, string?> { ["ConnectionStrings:DefaultConnection"] = database.ConnectionString,
+                ["InternalJobs:Token"] = "demo-cleanup-token" }))
         .ConfigureTestServices(services => services.AddSingleton<IDataProtectionProvider>(new EphemeralDataProtectionProvider()))
         .ConfigureLogging(logging => logging.ClearProviders().AddConsole().SetMinimumLevel(LogLevel.Warning)));
 

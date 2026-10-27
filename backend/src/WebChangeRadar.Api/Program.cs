@@ -157,7 +157,6 @@ builder.Services.AddHttpClient("Brevo", client => client.Timeout = TimeSpan.From
     .RemoveAllLoggers();
 builder.Services.AddSingleton<CheckSchedule>();
 builder.Services.AddScoped<DemoSessions>();
-builder.Services.AddHostedService<DemoCleanupWorker>();
 
 var app = builder.Build();
 if (app.Environment.IsProduction() && app.Configuration.GetValue<bool>("RENDER"))
