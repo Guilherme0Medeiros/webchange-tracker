@@ -62,14 +62,21 @@ public sealed class CheckProcessor(ApplicationDbContext db, IPageFetcher fetcher
         if (claim is not null) await ExecuteAsync(claim.Value, ct);
     }
 
+    public async Task ProcessRunAsync(Guid runId, CancellationToken ct)
+    {
+        var claim = await ClaimAsync(ct, runId: runId);
+        if (claim is not null) await ExecuteAsync(claim.Value, ct);
+    }
+
     private async Task<(Guid Id, Guid Token, string Url, string? Selector, DateTime? ResetAt, int? DemoRevision)?> ClaimAsync(
-        CancellationToken cancellationToken, Guid? monitorId = null)
+        CancellationToken cancellationToken, Guid? monitorId = null, Guid? runId = null)
     {
         db.ChangeTracker.Clear();
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         var now = clock.GetUtcNow().UtcDateTime;
         var run = await db.CheckRuns.FromSqlInterpolated($"""
             SELECT * FROM "CheckRuns" WHERE ({monitorId}::uuid IS NULL OR "MonitorId" = {monitorId}) AND
+                ({runId}::uuid IS NULL OR "Id" = {runId}) AND
                 ("Status" = 'pending' OR ("Status" = 'running' AND "LeaseExpiresAt" < {now}))
             ORDER BY "RequestedAt" LIMIT 1 FOR UPDATE SKIP LOCKED
             """)

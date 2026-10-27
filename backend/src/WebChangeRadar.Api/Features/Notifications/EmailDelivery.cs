@@ -164,7 +164,14 @@ public sealed class EmailOutboxProcessor(ApplicationDbContext db, IChangeEmailSe
         return processed;
     }
 
-    private async Task<(Guid Id, Guid Token)?> ClaimAsync(CancellationToken cancellationToken)
+    public async Task ProcessChangeAsync(Guid changeId, CancellationToken cancellationToken)
+    {
+        if (!sender.IsConfigured) return;
+        var claim = await ClaimAsync(cancellationToken, changeId);
+        if (claim is not null) await DeliverAsync(claim.Value.Id, claim.Value.Token, cancellationToken);
+    }
+
+    private async Task<(Guid Id, Guid Token)?> ClaimAsync(CancellationToken cancellationToken, Guid? changeId = null)
     {
         db.ChangeTracker.Clear();
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
@@ -173,8 +180,12 @@ public sealed class EmailOutboxProcessor(ApplicationDbContext db, IChangeEmailSe
                 x.Attempts >= MaxAttempts)
             .ExecuteUpdateAsync(update => update.SetProperty(x => x.Status, "failed")
                 .SetProperty(x => x.LastErrorCode, "lease_expired"), cancellationToken);
-        var item = await db.EmailOutbox.FromSqlRaw(
-            "SELECT * FROM \"EmailOutbox\" WHERE \"Attempts\" < 5 AND ((\"Status\" = 'pending' AND \"NextAttemptAt\" <= {0}) OR (\"Status\" = 'sending' AND \"LeaseExpiresAt\" < {0})) ORDER BY \"NextAttemptAt\" LIMIT 1 FOR UPDATE SKIP LOCKED", now)
+        var item = await db.EmailOutbox.FromSqlInterpolated($"""
+            SELECT * FROM "EmailOutbox" WHERE ({changeId}::uuid IS NULL OR "ChangeEventId" = {changeId}) AND
+                "Attempts" < 5 AND (("Status" = 'pending' AND "NextAttemptAt" <= {now}) OR
+                ("Status" = 'sending' AND "LeaseExpiresAt" < {now}))
+            ORDER BY "NextAttemptAt" LIMIT 1 FOR UPDATE SKIP LOCKED
+            """)
             .FirstOrDefaultAsync(cancellationToken);
         if (item is null) return null;
         var token = Guid.NewGuid();

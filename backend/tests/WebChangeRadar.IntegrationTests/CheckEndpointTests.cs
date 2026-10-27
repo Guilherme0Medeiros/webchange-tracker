@@ -9,7 +9,9 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
+using Microsoft.EntityFrameworkCore;
 using WebChangeRadar.Api.Services.Fetching;
+using WebChangeRadar.Api.Features.Notifications;
 using Xunit;
 
 namespace WebChangeRadar.IntegrationTests;
@@ -17,13 +19,90 @@ namespace WebChangeRadar.IntegrationTests;
 public sealed class CheckEndpointTests(PostgreSqlFixture database, WebApplicationFactory<Program> baseFactory)
     : IClassFixture<PostgreSqlFixture>, IClassFixture<WebApplicationFactory<Program>>
 {
-    [PostgreSqlFact]
-    public async Task ZeroManualCooldownOnlyAppliesInDevelopment()
+    [Fact]
+    public async Task ManualChecksFinishAndSendTheirOwnChangeWithoutProcessingOlderQueuedWork()
     {
-        await AssertSecondRequest("Development", HttpStatusCode.Accepted);
-        await AssertSecondRequest("Production", (HttpStatusCode)429);
+        var fetcher = new StubFetcher();
+        var sender = new EmailSender();
+        using var factory = ManualFactory(fetcher, sender);
+        using var client = factory.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost") });
+        await Register(client);
+        using var created = await WithCsrf(client, HttpMethod.Post, "/api/monitors",
+            new { name = "Immediate", url = "https://example.org", intervalMinutes = 60 });
+        var id = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var olderId = Guid.NewGuid();
+        await using (var db = database.CreateContext())
+        {
+            var monitor = await db.Monitors.Include(x => x.User).SingleAsync(x => x.Id == id);
+            monitor.User.EmailConfirmed = true;
+            monitor.EmailAlertsEnabled = true;
+            db.CheckRuns.Add(new WebChangeRadar.Api.Data.CheckRun { Id = olderId, MonitorId = id, RequestedAt = DateTime.UtcNow.AddMinutes(-1) });
+            await db.SaveChangesAsync();
+        }
+        using var baseline = await WithCsrf(client, HttpMethod.Post, $"/api/monitors/{id}/checks");
+        Assert.Equal("success", (await baseline.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("status").GetString());
+        fetcher.Html = "<p>New deadline</p>";
+        using var changed = await WithCsrf(client, HttpMethod.Post, $"/api/monitors/{id}/checks");
+        Assert.Equal("success", (await changed.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("status").GetString());
+        Assert.Single(sender.Sent);
+        await using var saved = database.CreateContext();
+        Assert.Equal("pending", (await saved.CheckRuns.SingleAsync(x => x.Id == olderId)).Status);
+        Assert.Equal(2, await saved.CheckRuns.CountAsync(x => x.MonitorId == id && x.Status == "success"));
+        Assert.Single(await saved.ChangeEvents.Where(x => x.MonitorId == id).ToListAsync());
+        Assert.Equal("sent", (await saved.EmailOutbox.SingleAsync(x => x.ChangeEvent.MonitorId == id)).Status);
+    }
 
-        async Task AssertSecondRequest(string environment, HttpStatusCode expected)
+    [Fact]
+    public async Task ConcurrentRequestsCannotSpendTheLastManualCheckAllowanceTwice()
+    {
+        using var factory = ManualFactory(new StubFetcher(), new EmailSender());
+        using var client = factory.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost") });
+        await Register(client);
+        using var created = await WithCsrf(client, HttpMethod.Post, "/api/monitors",
+            new { name = "Concurrent", url = "https://example.org", intervalMinutes = 60 });
+        var id = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        using var first = await WithCsrf(client, HttpMethod.Post, $"/api/monitors/{id}/checks");
+        var responses = await Task.WhenAll(Enumerable.Range(0, 3)
+            .Select(_ => WithCsrf(client, HttpMethod.Post, $"/api/monitors/{id}/checks")));
+        try
+        {
+            Assert.Single(responses, x => x.StatusCode == HttpStatusCode.Accepted);
+            Assert.Equal(2, responses.Count(x => x.StatusCode == HttpStatusCode.TooManyRequests));
+            await using var db = database.CreateContext();
+            Assert.Equal(2, await db.CheckRuns.CountAsync(x => x.MonitorId == id && x.TriggerType == "manual"));
+        }
+        finally { foreach (var response in responses) response.Dispose(); }
+    }
+
+    private WebApplicationFactory<Program> ManualFactory(StubFetcher fetcher, EmailSender sender) =>
+        baseFactory.WithWebHostBuilder(builder =>
+        {
+            builder.ConfigureLogging(logging => logging.ClearProviders());
+            builder.ConfigureAppConfiguration((_, configuration) => configuration.AddInMemoryCollection(
+                new Dictionary<string, string?> { ["ConnectionStrings:DefaultConnection"] = database.ConnectionString }));
+            builder.ConfigureTestServices(services =>
+            {
+                services.AddSingleton<IDataProtectionProvider>(new EphemeralDataProtectionProvider());
+                services.RemoveAll<IPageFetcher>(); services.AddSingleton<IPageFetcher>(fetcher);
+                services.RemoveAll<IChangeEmailSender>(); services.AddSingleton<IChangeEmailSender>(sender);
+            });
+        });
+
+    private sealed class EmailSender : IChangeEmailSender
+    {
+        public bool IsConfigured => true;
+        public List<ChangeEmail> Sent { get; } = [];
+        public Task SendAsync(ChangeEmail email, CancellationToken ct) { Sent.Add(email); return Task.CompletedTask; }
+        public Task SendConfirmationAsync(string recipient, string link, CancellationToken ct) => Task.CompletedTask;
+    }
+
+    [PostgreSqlFact]
+    public async Task BothEnvironmentsEnforceTwoManualChecksPerFiveMinutesDespiteLegacyOverride()
+    {
+        await AssertLimit("Development");
+        await AssertLimit("Production");
+
+        async Task AssertLimit(string environment)
         {
             using var factory = baseFactory.WithWebHostBuilder(builder =>
             {
@@ -36,7 +115,11 @@ public sealed class CheckEndpointTests(PostgreSqlFixture database, WebApplicatio
                         ["ManualCheckCooldownMinutes"] = "0"
                     }));
                 builder.ConfigureTestServices(services =>
-                    services.AddSingleton<IDataProtectionProvider>(new EphemeralDataProtectionProvider()));
+                {
+                    services.AddSingleton<IDataProtectionProvider>(new EphemeralDataProtectionProvider());
+                    services.RemoveAll<IPageFetcher>();
+                    services.AddSingleton<IPageFetcher>(new StubFetcher());
+                });
             });
             using var client = factory.CreateClient(new WebApplicationFactoryClientOptions
                 { BaseAddress = new Uri("https://localhost") });
@@ -47,8 +130,19 @@ public sealed class CheckEndpointTests(PostgreSqlFixture database, WebApplicatio
             var id = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
             using var first = await WithCsrf(client, HttpMethod.Post, $"/api/monitors/{id}/checks");
             Assert.Equal(HttpStatusCode.Accepted, first.StatusCode);
+            Assert.Equal("success", (await first.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("status").GetString());
             using var second = await WithCsrf(client, HttpMethod.Post, $"/api/monitors/{id}/checks");
-            Assert.Equal(expected, second.StatusCode);
+            Assert.Equal(HttpStatusCode.Accepted, second.StatusCode);
+            using var third = await WithCsrf(client, HttpMethod.Post, $"/api/monitors/{id}/checks");
+            Assert.Equal(HttpStatusCode.TooManyRequests, third.StatusCode);
+            Assert.InRange(third.Headers.RetryAfter!.Delta!.Value.TotalSeconds, 1, 300);
+            await using var db = database.CreateContext();
+            Assert.Equal(2, await db.CheckRuns.CountAsync(x => x.MonitorId == id && x.TriggerType == "manual"));
+            Assert.Single(await db.Snapshots.Where(x => x.MonitorId == id).ToListAsync());
+            await db.CheckRuns.Where(x => x.MonitorId == id && x.TriggerType == "manual")
+                .ExecuteUpdateAsync(update => update.SetProperty(x => x.RequestedAt, DateTime.UtcNow.AddMinutes(-6)));
+            using var afterWindow = await WithCsrf(client, HttpMethod.Post, $"/api/monitors/{id}/checks");
+            Assert.Equal(HttpStatusCode.Accepted, afterWindow.StatusCode);
         }
     }
 
@@ -82,6 +176,8 @@ public sealed class CheckEndpointTests(PostgreSqlFixture database, WebApplicatio
         Assert.Equal(HttpStatusCode.BadRequest, missingToken.StatusCode);
         using var first = await WithCsrf(owner, HttpMethod.Post, $"/api/monitors/{id}/checks");
         Assert.Equal(HttpStatusCode.Accepted, first.StatusCode);
+        using var second = await WithCsrf(owner, HttpMethod.Post, $"/api/monitors/{id}/checks");
+        Assert.Equal(HttpStatusCode.Accepted, second.StatusCode);
         using var limited = await WithCsrf(owner, HttpMethod.Post, $"/api/monitors/{id}/checks");
         Assert.Equal((HttpStatusCode)429, limited.StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await other.GetAsync($"/api/monitors/{id}/checks")).StatusCode);
