@@ -17,7 +17,7 @@ it("explains the real account flow, remembers dismissal per user and can reopen"
     fireEvent.click(screen.getByRole("button", { name: "Próximo" }));
     text += screen.getByRole("dialog").textContent;
   }
-  expect(text).toContain("primeira verificação");
+  expect(text).toContain("duas vezes a cada cinco minutos");
   expect(text).toContain("confirmação do seu endereço");
   expect(text).not.toMatch(/simular|laboratório/i);
   fireEvent.click(screen.getByRole("button", { name: "Explorar" }));

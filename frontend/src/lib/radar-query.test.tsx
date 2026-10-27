@@ -85,13 +85,14 @@ describe("automatic refresh", () => {
 
   it("revalidates check history after requesting a manual check", async () => {
     mockedGet.mockImplementation(async path => path === "/monitors/m1" ? monitor : page([]));
-    mockedMutate.mockResolvedValue({});
+    mockedMutate.mockResolvedValue({ status: "success" });
     withCache(<MonitorPage />);
     await screen.findByText("Página A");
     mockedGet.mockClear();
     fireEvent.click(screen.getByRole("button", { name: "Verificar agora" }));
     await waitFor(() => expect(mockedMutate).toHaveBeenCalledWith("/monitors/m1/checks", "POST"));
     await waitFor(() => expect(mockedGet.mock.calls.some(([path]) => String(path).startsWith("/monitors/m1/checks?"))).toBe(true));
+    expect(screen.getByRole("status").textContent).toContain("Verificação concluída");
   });
 
   it("updates notifications after marking one as read", async () => {
