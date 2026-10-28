@@ -1,5 +1,6 @@
 ﻿#Requires -Version 5.1
-param([switch]$Once, [string]$ApiUrl = 'https://localhost:7010', [string]$ReadyFile, [switch]$FailOnError)
+param([switch]$Once, [string]$ApiUrl = 'https://localhost:7010', [string]$ReadyFile, [switch]$FailOnError,
+    [ValidateRange(1, 1440)][int]$IntervalMinutes = 60)
 
 $ErrorActionPreference = 'Stop'
 $previousEncoding = [Console]::OutputEncoding
@@ -56,7 +57,7 @@ try {
         [IO.File]::WriteAllText($ReadyFile, 'ready')
     }
 
-    Write-Host 'Agendador ativo. Pressione Ctrl+C para encerrar.'
+    Write-Host "Agendador ativo. Intervalo: $IntervalMinutes minutos. Pressione Ctrl+C para encerrar."
     $nextTick = [DateTimeOffset]::UtcNow
     do {
         if ([DateTimeOffset]::UtcNow -ge $nextTick) {
@@ -75,7 +76,7 @@ try {
                 Write-Warning "Não foi possível acionar o processamento agendado ($failure)."
                 if ($Once -or $FailOnError) { throw 'Falha na chamada de processamento do agendador.' }
             } finally { $request.Dispose() }
-            do { $nextTick = $nextTick.AddMinutes(1) } while ($nextTick -le [DateTimeOffset]::UtcNow)
+            do { $nextTick = $nextTick.AddMinutes($IntervalMinutes) } while ($nextTick -le [DateTimeOffset]::UtcNow)
         }
         if (-not $Once) { Start-Sleep -Seconds 1 }
     } while (-not $Once)
