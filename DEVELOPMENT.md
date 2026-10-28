@@ -34,7 +34,7 @@ O frontend usa Next.js 15.5.31 ou posterior na linha 15. O `overrides` em `front
 
 O `Dockerfile` na raiz publica somente a API, executa com usuário sem privilégios e usa ASP.NET Core 10.0.16. A porta HTTP interna vem de `PORT` (padrão 10000). O Render fornece HTTPS publicamente e encaminha a chamada por HTTP para o container. O `.dockerignore` restringe o contexto ao código da API e exclui configurações locais, certificados e artefatos.
 
-O `render.yaml` define um Web Service no plano Free. Para usar o Blueprint, publique os arquivos no repositório e, no painel do Render, selecione **New > Blueprint**, conecte o repositório e preencha as variáveis solicitadas. Também é possível criar um Web Service Docker manualmente com contexto na raiz, Dockerfile `./Dockerfile` e Health Check Path `/health/ready`.
+O `render.yaml` define um Web Service no plano Free. Para usar o Blueprint, publique os arquivos no repositório e, no painel do Render, selecione **New > Blueprint**, conecte o repositório e preencha as variáveis solicitadas. Também é possível criar um Web Service Docker manualmente com contexto na raiz, Dockerfile `./Dockerfile` e Health Check Path `/health`. Se o serviço já foi criado com `/health/ready`, altere essa opção no painel: a sondagem periódica do Render deve usar `/health`, sem consultar o Neon.
 
 | Variável no Render | Valor |
 | --- | --- |
@@ -58,7 +58,7 @@ Antes de iniciar a versão nova no Render ou localmente, aplique a migration `Pe
 dotnet ef database update --project backend/src/WebChangeRadar.Api
 ```
 
-O container não executa migrations automaticamente. `/health` verifica o processo; `/health/ready` consulta a conexão e migrations e retorna 200 ou 503, sem dados de conexão. A identificação de sessão local só aparece em Development.
+O container não executa migrations automaticamente. `/health` verifica apenas o processo, sem acessar o banco, e é a sondagem do Render. `/health/ready` consulta a conexão e migrations e retorna 200 ou 503, sem dados de conexão; use no início de uma sessão, na execução horária do agendador ou em diagnóstico pontual. A identificação de sessão local só aparece em Development.
 
 Quando `RENDER=true` (variável fornecida pela plataforma) e o ambiente é Production, a API processa `X-Forwarded-Proto` e `X-Forwarded-For` apenas do salto mais próximo. Isso permite cookies seguros atrás da terminação TLS. Essa configuração pressupõe o ingresso controlado do Render, que não expõe diretamente a porta do container. Não defina `RENDER=true` em um servidor exposto diretamente. A API não aceita `X-Forwarded-Host`. Para rate limiting, o proxy Next encaminha o endereço fornecido pela Vercel em um cabeçalho autenticado com `FrontendProxy__Token`. A API ignora endereços com token incorreto; acessos diretos usam o endereço do ingresso. Valide os limites também no ambiente publicado.
 
@@ -79,7 +79,9 @@ Referências: [Web Services e TLS no Render](https://render.com/docs/web-service
 
 ## Agendamento online com GitHub Actions
 
-O workflow `.github/workflows/scheduled-checks.yml` chama a API diretamente, sem passar pela Vercel. A cada cinco minutos (minutos 2, 7, 12 etc.), verifica `/health/ready` e então faz um único `POST /internal/jobs/process-due` com autenticação Bearer. O backend seleciona apenas monitores vencidos e trabalhos pendentes, mantendo os intervalos individuais de 60, 360 ou 1440 minutos. Cada chamada processa até dez verificações e dez entregas de e-mail. Filas maiores podem precisar de vários ciclos.
+O workflow `.github/workflows/scheduled-checks.yml` chama a API diretamente, sem passar pela Vercel. Uma vez por hora, no minuto 17 UTC (`17 * * * *`), verifica `/health/ready` e então faz um único `POST /internal/jobs/process-due` com autenticação Bearer. O backend seleciona apenas monitores vencidos e trabalhos pendentes, mantendo os intervalos individuais de 60, 360 ou 1440 minutos. Cada chamada processa até dez verificações, dez entregas de e-mail e limpa até cem demonstrações expiradas. Filas maiores podem precisar de vários ciclos.
+
+A limpeza também ocorre na criação de uma demonstração. Não existe worker de limpeza com consultas periódicas nem cron de aquecimento a cada cinco minutos. Sem visitantes, o Render pode dormir e o Neon pode suspender o compute entre as execuções. Isso reduz o consumo automático; não garante franquia ilimitada. Acompanhe as métricas do Neon, sobretudo com uma aba do site aberta atualizando os dados. O PowerShell local executa uma chamada inicial e depois usa intervalo de 60 minutos. Para testes rápidos contra PostgreSQL local, `dev.ps1 -IntervalMinutes 1` permite reduzir esse intervalo; não execute outro agendador junto do inicializador integrado. Encerre `start-dev.ps1` ao terminar os testes com o Neon.
 
 Depois que a API estiver publicada, abra **Settings > Secrets and variables > Actions** no repositório e configure:
 
@@ -103,7 +105,9 @@ O script espera a API acordar com até seis sondagens de 30 segundos, com pausas
 
 O cliente exige HTTPS, recusa redirecionamentos e envia o token apenas ao endpoint de processamento. Falhas não imprimem respostas completas, credenciais nem exceções de transporte. Consulte o log do Render quando o workflow informar falha no banco ou nas migrations. As contagens de entregas indicam itens processados, não confirmação de recebimento na caixa de entrada.
 
-O GitHub Actions pode atrasar ou descartar execuções agendadas durante sobrecarga. Em repositórios públicos, a agenda é desativada após 60 dias sem atividade. O disparo mínimo é de cinco minutos; uma verificação manual de um monitor real também pode aguardar o próximo ciclo. Repositórios privados estão sujeitos à franquia de minutos da conta. Essas limitações tornam a solução apropriada para demonstração, sem promessa de horário exato. Para suspender o agendamento, altere `ENABLE_SCHEDULED_CHECKS` para `false` ou desabilite o workflow.
+O GitHub Actions pode atrasar ou descartar execuções agendadas durante sobrecarga. Em repositórios públicos, a agenda é desativada após 60 dias sem atividade. A agenda horária pode atrasar verificações automáticas em até um ciclo adicional, além de eventuais atrasos da plataforma. Retentativas de e-mail também aguardam o próximo ciclo, mesmo quando o horário persistido de backoff já venceu. Repositórios privados estão sujeitos à franquia de minutos da conta. Essas limitações tornam a solução apropriada para demonstração, sem promessa de horário exato. Para suspender o agendamento, altere `ENABLE_SCHEDULED_CHECKS` para `false` ou desabilite o workflow.
+
+**Verificar agora** não depende dessa agenda: cria uma execução persistida e processa especificamente seu identificador na mesma solicitação. O limite é fixo, inclusive em Development: duas solicitações por monitor nos últimos cinco minutos. Um bloqueio de linha serializa a reserva da cota; falhas também consomem uma solicitação. Com uma leitura em andamento, responde `409`; quando a cota acaba, responde `429` com `Retry-After`. A resposta `202` mantém o contrato de aceitação e informa o estado atual da execução. O alerta elegível para e-mail da mudança manual é tentado imediatamente, sem processar a fila inteira. Se a solicitação for interrompida, o registro e o lease permitem recuperação pelo agendador; uma verificação não é repetida automaticamente pelo frontend.
 
 Validação local sem chamadas externas:
 

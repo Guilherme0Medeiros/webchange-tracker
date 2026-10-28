@@ -55,7 +55,7 @@ Texto normalizado idêntico não gera outra versão. Falhas de coleta ficam no h
 - Um seletor sem correspondência registra `selector_no_match`, sem substituir a referência por um texto vazio.
 - Sem palavras-chave, qualquer mudança de texto gera alerta. Com palavras-chave, o **novo texto completo monitorado** deve conter pelo menos uma expressão, sem diferenciar maiúsculas de minúsculas. O termo pode estar em um trecho que não mudou.
 - Mudanças que não correspondem às palavras-chave continuam aparecendo no histórico e na comparação.
-- A verificação manual de uma página comum entra na fila e depende do processamento do agendador. O intervalo mínimo entre solicitações é de cinco minutos em produção.
+- **Verificar agora** executa a leitura na própria solicitação, sem esperar o agendador. O limite é de duas solicitações por monitor em uma janela móvel de cinco minutos, protegido por transação no banco. Falhas de leitura também contam; `429` informa o tempo de espera em `Retry-After`. Se detectar mudança elegível para e-mail, tenta entregar esse alerta imediatamente; falhas de envio permanecem na outbox para nova tentativa pelo agendador.
 
 ## Arquitetura
 
@@ -78,7 +78,7 @@ flowchart LR
 | Persistência | PostgreSQL com Entity Framework Core, Npgsql e migrations versionadas. |
 | Autenticação | ASP.NET Core Identity para usuários, senhas, tokens de confirmação e bloqueio de tentativas. |
 | Extração | AngleSharp para interpretar HTML, aplicar seletores CSS e normalizar o texto. |
-| Agendamento | `dev.ps1` chama o endpoint interno a cada minuto no ambiente local. |
+| Agendamento | `dev.ps1` executa uma chamada inicial e depois a cada hora no ambiente local. O workflow do GitHub também usa frequência horária. |
 
 O navegador acessa a API pela origem do Next.js. O proxy encaminha `/api/*` para `API_ORIGIN`, mantendo o fluxo de sessão e CSRF na mesma origem.
 
@@ -194,7 +194,7 @@ O arquivo [.env.example](.env.example) documenta os valores esperados, sem crede
 | `WEBCHANGE_TEST_CONNECTION` | Conexão de um banco distinto, com permissão para criar e remover esquemas de teste. |
 | `API_ORIGIN` | Destino HTTPS do proxy Next.js; padrão `https://localhost:7010`. O inicializador integrado define o valor no subprocesso do frontend. |
 | `DevelopmentCheckIntervalMinutes` | Intervalo de 1 a 59 minutos para acelerar verificações apenas em desenvolvimento. Não altera a frequência salva. |
-| `ManualCheckCooldownMinutes` | Intervalo entre pedidos manuais; padrão cinco minutos. Zero é permitido apenas em desenvolvimento. |
+| Limite manual | Fixo: duas solicitações por monitor a cada cinco minutos, inclusive em desenvolvimento. A configuração antiga `ManualCheckCooldownMinutes` não é mais utilizada. |
 | `Email__Mode` | `Brevo` para API HTTP, `File` para testes locais ou `Smtp` para SMTP. E-mail é opcional. |
 | `Email__BrevoApiKey` | Chave da API do Brevo, obrigatória no modo `Brevo`. Exclusiva do backend. |
 | `Email__FromName` | Nome do remetente no Brevo. Padrão: `WebChange Radar`. |
@@ -241,7 +241,7 @@ As rotas de dados exigem sessão e respeitam a propriedade dos recursos. As escr
 | `GET`, `POST` | `/api/monitors` | Listar e criar monitores. |
 | `GET`, `PUT`, `DELETE` | `/api/monitors/{id}` | Consultar, editar e excluir um monitor. |
 | `PATCH` | `/api/monitors/{id}/status` | Pausar ou reativar com `status: paused` ou `active`. |
-| `POST` | `/api/monitors/{id}/checks` | Solicitar verificação manual; retorna `202 Accepted`. |
+| `POST` | `/api/monitors/{id}/checks` | Executar verificação manual; retorna `202 Accepted` com o estado atual (`success`, `failed`, `stale` ou trabalho ainda em processamento). |
 | `GET` | `/api/monitors/{id}/checks` | Consultar verificações. |
 | `GET` | `/api/monitors/{id}/changes` | Consultar alterações. |
 | `GET` | `/api/changes/{id}` | Obter versões anterior/nova e trechos removidos/adicionados. |
@@ -395,7 +395,7 @@ O workflow [CI](.github/workflows/ci.yml) executa em pushes para `main` e pull r
 | --- | --- |
 | Coleta de HTML sem navegador | Conteúdo carregado apenas por JavaScript, páginas autenticadas e mudanças visuais não são acompanhados. |
 | Comparação por bloco de linhas | O diff remove o início e o fim iguais e mostra o bloco intermediário; mudanças distantes podem incluir linhas que permaneceram iguais. |
-| Agendamento externo | O workflow de GitHub Actions aciona verificações e entregas a cada cinco minutos quando publicado e habilitado. Pode sofrer atrasos; consulte a configuração em DEVELOPMENT.md. |
+| Agendamento externo | O workflow de GitHub Actions aciona verificações, entregas pendentes e limpeza das demonstrações uma vez por hora quando publicado e habilitado. Pode sofrer atrasos; verificações manuais executam diretamente. Consulte DEVELOPMENT.md. |
 | Histórico sem retenção automática geral | Dados de contas normais crescem com o uso. A limpeza automática atual é específica das sessões de demonstração. |
 | Configuração de e-mail opcional | Brevo HTTP e SMTP implementados; a validação de entrega real depende das credenciais do provedor. |
 | Operação em produção pendente | Docker, Blueprint do Render, chaves persistentes, readiness, proxy Vercel e agendamento estão preparados; faltam publicação, configuração nos painéis, teste dos fluxos online e procedimentos de backup/rollback. |
