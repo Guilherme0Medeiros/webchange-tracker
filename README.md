@@ -6,8 +6,29 @@ Aplicação web para acompanhar alterações no texto de páginas públicas. O u
 
 Um caso de uso é acompanhar a página de um concurso e identificar uma prorrogação no prazo de inscrição. O sistema também pode acompanhar comunicados, editais e páginas de novidades que disponibilizem seu conteúdo em HTML.
 
+## Interface
+
+### Painel e tutorial
+
+Visão geral dos monitoramentos, indicadores e guia de uso da demonstração.
+
+<img src="documentation/screenshots/painel.png" alt="Painel do WebChange Radar com indicadores, monitoramentos e tutorial guiado" width="900">
+
+### Histórico do monitoramento
+
+Verificações realizadas e alterações detectadas, com acesso à comparação entre versões.
+
+<img src="documentation/screenshots/monitoramento.png" alt="Detalhes de um monitoramento com histórico de verificações e alterações detectadas" width="900">
+
+### Novo monitoramento
+
+Cadastro da página, frequência de verificação e filtros de conteúdo.
+
+<img src="documentation/screenshots/novo-monitoramento.png" alt="Formulário de criação de monitoramento com URL, frequência e filtros opcionais" width="900">
+
 ## Sumário
 
+- [Interface](#interface)
 - [Funcionalidades](#funcionalidades)
 - [Funcionamento](#funcionamento)
 - [Arquitetura](#arquitetura)
